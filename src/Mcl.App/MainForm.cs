@@ -1,0 +1,1018 @@
+using System.Diagnostics;
+using System.Runtime.InteropServices;
+using Mcl.Core;
+
+namespace Mcl.App;
+
+internal sealed class MainForm : Form
+{
+    private const int WM_NCLBUTTONDOWN = 0xA1;
+    private const int HTCAPTION = 0x2;
+
+    [DllImport("user32.dll")]
+    private static extern bool ReleaseCapture();
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr SendMessage(IntPtr hWnd, int msg, IntPtr wParam, IntPtr lParam);
+
+    private readonly AppConfig _config;
+    private readonly LogHub _log;
+    private readonly MinecraftService _mc;
+    private readonly JavaRuntimeService _javaService;
+
+    private TableLayoutPanel _rootLayout = null!;
+    private TableLayoutPanel _mainLayout = null!;
+    private RowStyle _footerRow = null!;
+    private Panel _sidebar = null!;
+    private Panel _titleBar = null!;
+    private Label _titleBarPage = null!;
+    private Panel _pageHost = null!;
+    private Panel _footer = null!;
+    private Label _footerStatus = null!;
+    private Label _footerRight = null!;
+    private Label _footerPercent = null!;
+    private ProgressBarEx _footerProgress = null!;
+    private RoundButton _cancelButton = null!;
+    private WindowButton _minButton = null!;
+    private WindowButton _maxButton = null!;
+    private WindowButton _closeButton = null!;
+    private ResizeGrip _resizeGrip = null!;
+
+    private LogoBadge _logo = null!;
+    private Label _brand = null!;
+    private Label _brandSub = null!;
+    private RoundedPanel _accountCard = null!;
+    private AvatarControl _avatar = null!;
+    private Label _accountName = null!;
+    private Label _accountMode = null!;
+    private Label _accountVersion = null!;
+    private readonly Dictionary<string, RoundButton> _navButtons = new();
+    private readonly Dictionary<string, string> _pageTitles = new()
+    {
+        ["launch"] = "启动游戏",
+        ["download"] = "下载游戏",
+        ["versions"] = "版本管理",
+        ["settings"] = "设置",
+        ["logs"] = "日志"
+    };
+
+    private LaunchPage _launchPage = null!;
+    private DownloadPage _downloadPage = null!;
+    private VersionsPage _versionsPage = null!;
+    private SettingsPage _settingsPage = null!;
+    private LogsPage _logsPage = null!;
+    private readonly Dictionary<string, Control> _pages = new();
+    private string _currentPage = "launch";
+
+    private VersionManifest? _manifest;
+    private List<InstalledVersion> _installed = new();
+    private string? _selectedVersionId;
+    private int _manifestRequestId;
+    private bool _busy;
+    private bool _gameRunning;
+    private string? _runningVersionId;
+    private string _idleStatus = "就绪";
+    private string _stageText = "";
+    private CancellationTokenSource? _cts;
+    private Process? _gameProcess;
+    private Rectangle _restoreBounds;
+    private bool _gripResizing;
+    private Point _gripStartMouse;
+    private Size _gripStartSize;
+
+    public MainForm()
+    {
+        _config = AppPaths.LoadConfig();
+        _config.Normalize();
+        _log = new LogHub();
+        _mc = new MinecraftService(_log);
+        _javaService = new JavaRuntimeService(_log);
+
+        AutoScaleMode = AutoScaleMode.Dpi;
+        AutoScaleDimensions = new SizeF(96F, 96F);
+        Text = "MCL - Minecraft Launcher";
+        StartPosition = FormStartPosition.CenterScreen;
+        Size = new Size(1200, 780);
+        MinimumSize = new Size(1020, 700);
+        BackColor = Theme.Bg;
+        FormBorderStyle = FormBorderStyle.None;
+        DoubleBuffered = true;
+        KeyPreview = true;
+        try { Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); } catch { }
+
+        BuildShell();
+        BuildSidebar();
+        BuildPages();
+        WireEvents();
+
+        _log.LineWritten += OnLogLine;
+        _launchPage.Bind(_config.Username, _config.MemoryMB);
+        _downloadPage.SetLanguage(_config.LanguageCode);
+        UpdateConfigUi();
+        RefreshInstalled(_config.LastVersion);
+        ShowPage("launch");
+        _idleStatus = "就绪";
+        UpdateIdleFooter();
+        UpdateSidebar();
+    }
+
+    private void BuildShell()
+    {
+        _rootLayout = new TableLayoutPanel
+        {
+            Dock = DockStyle.Fill,
+            BackColor = Theme.Bg,
+            ColumnCount = 2,
+            RowCount = 1,
+            Margin = new Padding(0),
+            Padding = new Padding(0)
+        };
+        _rootLayout.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 204));
+        _rootLayout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        _rootLayout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+        Controls.Add(_rootLayout);
+
+        _sidebar = new Panel { Dock = DockStyle.Fill, BackColor = Theme.Sidebar, Margin = new Padding(0) };
+        _sidebar.Paint += (s, e) =>
+        {
+            using var pen = new Pen(Theme.Border, 1f);
+            e.Graphics.DrawLine(pen, _sidebar.Width - 1, 0, _sidebar.Width - 1, _sidebar.Height);
+        };
+        _rootLayout.Controls.Add(_sidebar, 0, 0);
+
+        var mainHost = new Panel { Dock = DockStyle.Fill, BackColor = Theme.Bg, Margin = new Padding(0) };
+        _rootLayout.Controls.Add(mainHost, 1, 0);
+
+        _mainLayout = new TableLayoutPanel
+        {
+            Dock = DockStyle.Fill,
+            BackColor = Theme.Bg,
+            ColumnCount = 1,
+            RowCount = 3,
+            Margin = new Padding(0),
+            Padding = new Padding(0)
+        };
+        _mainLayout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        _mainLayout.RowStyles.Add(new RowStyle(SizeType.Absolute, 44));
+        _mainLayout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+        _footerRow = new RowStyle(SizeType.Absolute, 36);
+        _mainLayout.RowStyles.Add(_footerRow);
+        mainHost.Controls.Add(_mainLayout);
+
+        _titleBar = new Panel { Dock = DockStyle.Fill, BackColor = Theme.Bg, Margin = new Padding(0) };
+        _titleBar.Paint += (s, e) =>
+        {
+            using var pen = new Pen(Color.FromArgb(70, Theme.Border), 1f);
+            e.Graphics.DrawLine(pen, 0, _titleBar.Height - 1, _titleBar.Width, _titleBar.Height - 1);
+        };
+        _mainLayout.Controls.Add(_titleBar, 0, 0);
+
+        _titleBarPage = new Label
+        {
+            AutoSize = false,
+            BackColor = Theme.Bg,
+            ForeColor = Theme.Muted,
+            Font = Theme.F(9.5f, FontStyle.Bold),
+            Text = "启动游戏",
+            TextAlign = ContentAlignment.MiddleLeft,
+            Location = new Point(24, 0),
+            Size = new Size(300, 44)
+        };
+        _titleBar.Controls.Add(_titleBarPage);
+        AttachDrag(_titleBar);
+        AttachDrag(_titleBarPage);
+
+        _minButton = new WindowButton { Kind = WindowButtonKind.Minimize, BackColor = Theme.Bg };
+        _maxButton = new WindowButton { Kind = WindowButtonKind.Maximize, BackColor = Theme.Bg };
+        _closeButton = new WindowButton { Kind = WindowButtonKind.Close, BackColor = Theme.Bg };
+        _minButton.Click += (s, e) => WindowState = FormWindowState.Minimized;
+        _maxButton.Click += (s, e) => ToggleMaximize();
+        _closeButton.Click += (s, e) => Close();
+        _titleBar.Controls.Add(_minButton);
+        _titleBar.Controls.Add(_maxButton);
+        _titleBar.Controls.Add(_closeButton);
+        _titleBar.Resize += (s, e) =>
+        {
+            _closeButton.Left = _titleBar.ClientSize.Width - 46;
+            _maxButton.Left = _titleBar.ClientSize.Width - 92;
+            _minButton.Left = _titleBar.ClientSize.Width - 138;
+            _closeButton.Top = _maxButton.Top = _minButton.Top = 0;
+        };
+
+        _pageHost = new Panel { Dock = DockStyle.Fill, BackColor = Theme.Bg, Margin = new Padding(0) };
+        _mainLayout.Controls.Add(_pageHost, 0, 1);
+
+        _footer = new Panel { Dock = DockStyle.Fill, BackColor = Theme.Footer, Margin = new Padding(0) };
+        _footer.Paint += (s, e) =>
+        {
+            using var pen = new Pen(Theme.Border, 1f);
+            e.Graphics.DrawLine(pen, 0, 0, _footer.Width, 0);
+        };
+        _footerStatus = new Label
+        {
+            AutoSize = false,
+            AutoEllipsis = true,
+            BackColor = Theme.Footer,
+            ForeColor = Color.FromArgb(203, 213, 225),
+            Font = Theme.F(9f),
+            Text = "就绪",
+            TextAlign = ContentAlignment.MiddleLeft,
+            UseMnemonic = false
+        };
+        _footerRight = new Label
+        {
+            AutoSize = true,
+            BackColor = Theme.Footer,
+            ForeColor = Theme.Faint,
+            Font = Theme.F(8.5f),
+            Text = "官方源 · Mojang",
+            UseMnemonic = false
+        };
+        _footerPercent = new Label
+        {
+            AutoSize = false,
+            BackColor = Theme.Footer,
+            ForeColor = Color.FromArgb(191, 219, 254),
+            Font = Theme.F(9f, FontStyle.Bold),
+            Text = "0%",
+            TextAlign = ContentAlignment.MiddleRight,
+            Visible = false
+        };
+        _footerProgress = new ProgressBarEx { Visible = false, BackColor = Theme.Footer };
+        _cancelButton = new RoundButton
+        {
+            Kind = ButtonKind.Danger,
+            Text = "取消",
+            Size = new Size(88, 32),
+            BackColor = Theme.Footer,
+            Font = Theme.F(9.5f),
+            Visible = false
+        };
+        _cancelButton.Click += (s, e) =>
+        {
+            try { _cts?.Cancel(); } catch { }
+            _cancelButton.Enabled = false;
+            _footerStatus.Text = "正在取消…";
+        };
+        _footer.Controls.Add(_footerStatus);
+        _footer.Controls.Add(_footerRight);
+        _footer.Controls.Add(_footerPercent);
+        _footer.Controls.Add(_footerProgress);
+        _footer.Controls.Add(_cancelButton);
+        _footer.Resize += (s, e) => LayoutFooter();
+        _mainLayout.Controls.Add(_footer, 0, 2);
+
+        _resizeGrip = new ResizeGrip { BackColor = Theme.Footer };
+        _resizeGrip.MouseDown += (s, e) =>
+        {
+            if (e.Button != MouseButtons.Left) return;
+            if (WindowState == FormWindowState.Normal)
+            {
+                _gripResizing = true;
+                _gripStartMouse = Cursor.Position;
+                _gripStartSize = Size;
+                _resizeGrip.Capture = true;
+            }
+        };
+        _resizeGrip.MouseMove += (s, e) =>
+        {
+            if (!_gripResizing) return;
+            Point p = Cursor.Position;
+            Size = new Size(
+                Math.Max(MinimumSize.Width, _gripStartSize.Width + p.X - _gripStartMouse.X),
+                Math.Max(MinimumSize.Height, _gripStartSize.Height + p.Y - _gripStartMouse.Y));
+        };
+        _resizeGrip.MouseUp += (s, e) =>
+        {
+            _gripResizing = false;
+            _resizeGrip.Capture = false;
+        };
+        Controls.Add(_resizeGrip);
+        _resizeGrip.BringToFront();
+        Resize += (s, e) =>
+        {
+            _resizeGrip.Location = new Point(ClientSize.Width - _resizeGrip.Width, ClientSize.Height - _resizeGrip.Height);
+            _resizeGrip.Visible = WindowState == FormWindowState.Normal;
+            _maxButton.Kind = WindowState == FormWindowState.Maximized ? WindowButtonKind.Restore : WindowButtonKind.Maximize;
+        };
+    }
+
+    private void BuildSidebar()
+    {
+        _logo = new LogoBadge { Location = new Point(18, 18), Size = new Size(40, 40), BackColor = Theme.Sidebar };
+        _brand = new Label
+        {
+            Text = "MCL",
+            AutoSize = true,
+            Font = Theme.F(15f, FontStyle.Bold),
+            ForeColor = Theme.Text,
+            BackColor = Theme.Sidebar,
+            Location = new Point(68, 17),
+            UseMnemonic = false
+        };
+        _brandSub = new Label
+        {
+            Text = "MC LAUNCHER",
+            AutoSize = true,
+            Font = Theme.F(7.5f, FontStyle.Regular, "Segoe UI"),
+            ForeColor = Theme.Faint,
+            BackColor = Theme.Sidebar,
+            Location = new Point(69, 45),
+            UseMnemonic = false
+        };
+        _sidebar.Controls.Add(_logo);
+        _sidebar.Controls.Add(_brand);
+        _sidebar.Controls.Add(_brandSub);
+        AttachDrag(_logo);
+        AttachDrag(_brand);
+        AttachDrag(_brandSub);
+
+        var nav = new (string Key, string Text, string Icon)[]
+        {
+            ("launch", "启动游戏", "▶"),
+            ("download", "下载游戏", "↓"),
+            ("versions", "版本管理", "▦"),
+            ("settings", "设置", "⚙"),
+            ("logs", "日志", "≡")
+        };
+        for (int i = 0; i < nav.Length; i++)
+        {
+            var item = nav[i];
+            var button = new RoundButton
+            {
+                Kind = ButtonKind.Nav,
+                Text = item.Text,
+                Icon = item.Icon,
+                BackColor = Theme.Sidebar,
+                Size = new Size(176, 42),
+                Location = new Point(14, 96 + i * 48),
+                Font = Theme.F(10f),
+                Radius = 10
+            };
+            button.Click += (s, e) => ShowPage(item.Key);
+            _navButtons[item.Key] = button;
+            _sidebar.Controls.Add(button);
+        }
+
+        _accountCard = new RoundedPanel
+        {
+            Size = new Size(176, 140),
+            Location = new Point(14, 500),
+            BackColor = Theme.Sidebar,
+            FillColor = Theme.Surface,
+            StrokeColor = Theme.Border,
+            Radius = 12
+        };
+        _avatar = new AvatarControl { Location = new Point(14, 14), Size = new Size(40, 40), BackColor = Theme.Surface };
+        _accountName = new Label
+        {
+            AutoSize = false,
+            AutoEllipsis = true,
+            Location = new Point(62, 15),
+            Size = new Size(104, 22),
+            BackColor = Theme.Surface,
+            ForeColor = Theme.Text,
+            Font = Theme.F(10f, FontStyle.Bold),
+            Text = "Player",
+            UseMnemonic = false
+        };
+        _accountMode = new Label
+        {
+            AutoSize = true,
+            Location = new Point(62, 37),
+            BackColor = Theme.Surface,
+            ForeColor = Theme.Muted,
+            Font = Theme.F(8.5f),
+            Text = "离线模式",
+            UseMnemonic = false
+        };
+        var divider = new Panel { Location = new Point(14, 66), Size = new Size(148, 1), BackColor = Theme.Border };
+        var versionCaption = new Label
+        {
+            AutoSize = true,
+            Location = new Point(14, 76),
+            BackColor = Theme.Surface,
+            ForeColor = Theme.Faint,
+            Font = Theme.F(8f),
+            Text = "当前版本",
+            UseMnemonic = false
+        };
+        _accountVersion = new Label
+        {
+            AutoSize = false,
+            AutoEllipsis = true,
+            Location = new Point(14, 95),
+            Size = new Size(148, 22),
+            BackColor = Theme.Surface,
+            ForeColor = Theme.Text,
+            Font = Theme.F(9.5f),
+            Text = "未选择版本",
+            UseMnemonic = false
+        };
+        var versionMeta = new Label
+        {
+            AutoSize = true,
+            Location = new Point(14, 116),
+            BackColor = Theme.Surface,
+            ForeColor = Theme.Faint,
+            Font = Theme.F(8f),
+            Text = "Mojang 官方原版",
+            UseMnemonic = false
+        };
+        _accountCard.Controls.Add(_avatar);
+        _accountCard.Controls.Add(_accountName);
+        _accountCard.Controls.Add(_accountMode);
+        _accountCard.Controls.Add(divider);
+        _accountCard.Controls.Add(versionCaption);
+        _accountCard.Controls.Add(_accountVersion);
+        _accountCard.Controls.Add(versionMeta);
+        _sidebar.Controls.Add(_accountCard);
+        _sidebar.Resize += (s, e) =>
+        {
+            _accountCard.Left = 14;
+            _accountCard.Top = Math.Max(360, _sidebar.ClientSize.Height - _accountCard.Height - 16);
+        };
+    }
+
+    private void BuildPages()
+    {
+        _launchPage = new LaunchPage();
+        _downloadPage = new DownloadPage();
+        _versionsPage = new VersionsPage();
+        _settingsPage = new SettingsPage();
+        _logsPage = new LogsPage();
+        _pages["launch"] = _launchPage;
+        _pages["download"] = _downloadPage;
+        _pages["versions"] = _versionsPage;
+        _pages["settings"] = _settingsPage;
+        _pages["logs"] = _logsPage;
+        foreach (var page in _pages.Values)
+        {
+            page.Visible = false;
+            _pageHost.Controls.Add(page);
+        }
+    }
+
+    private void WireEvents()
+    {
+        _launchPage.StartRequested += () => _ = StartGameAsync(null);
+        _launchPage.DownloadRequested += () => ShowPage("download");
+        _launchPage.OpenGameDirRequested += () => OpenFolder(_config.GameDirectory);
+        _launchPage.RefreshRequested += async () =>
+        {
+            RefreshInstalled(_selectedVersionId);
+            await LoadManifestAsync(force: true);
+        };
+        _launchPage.VersionSelectionChanged += id => SelectVersionAndSync(id);
+        _launchPage.UsernameChanged += () => UpdateSidebar();
+
+        _downloadPage.InstallRequested += entry => _ = InstallVersionAsync(entry);
+        _downloadPage.RefreshRequested += () => _ = LoadManifestAsync(force: true);
+        _downloadPage.OpenSettingsRequested += () => ShowPage("settings");
+        _downloadPage.LanguageChanged += id =>
+        {
+            _config.LanguageCode = GameLanguages.Find(id).Id;
+            AppPaths.SaveConfig(_config);
+        };
+
+        _versionsPage.SelectionChanged += id =>
+        {
+            if (!string.IsNullOrEmpty(id)) SelectVersionAndSync(id);
+        };
+        _versionsPage.LaunchRequested += version =>
+        {
+            SelectVersionAndSync(version.Id);
+            ShowPage("launch");
+            _ = StartGameAsync(version.Id);
+        };
+        _versionsPage.DeleteRequested += version => DeleteVersion(version);
+        _versionsPage.RefreshRequested += () => RefreshInstalled(_selectedVersionId);
+        _versionsPage.OpenGameDirRequested += () => OpenFolder(_config.GameDirectory);
+
+        _settingsPage.SaveRequested += ApplySettings;
+    }
+
+    protected override async void OnShown(EventArgs e)
+    {
+        base.OnShown(e);
+        _logsPage.SetText(_log.ReadTail(200_000));
+        _log.Write($"MCL 启动器已就绪 · 游戏目录：{_config.GameDirectory}");
+        await LoadManifestAsync(force: false);
+    }
+
+    private void OnLogLine(string line)
+    {
+        if (IsDisposed || Disposing || !IsHandleCreated) return;
+        try
+        {
+            if (InvokeRequired) BeginInvoke(new Action(() => _logsPage.AppendLine(line)));
+            else _logsPage.AppendLine(line);
+        }
+        catch
+        {
+            // Ignore UI-thread shutdown races.
+        }
+    }
+
+    private void UpdateConfigUi()
+    {
+        _launchPage.SetGameDirectory(_config.GameDirectory);
+        _launchPage.SetJavaInfo(_config.UseOfficialJava, _config.CustomJavaPath);
+        _settingsPage.Bind(_config);
+    }
+
+    private void UpdateSidebar()
+    {
+        string name = _launchPage.Username;
+        if (string.IsNullOrEmpty(name)) name = "Player";
+        _accountName.Text = name;
+        _avatar.Initial = name;
+        _accountVersion.Text = _selectedVersionId == null ? "未选择版本" : "Minecraft " + _selectedVersionId;
+    }
+
+    private void RefreshInstalled(string? preferId)
+    {
+        try
+        {
+            _installed = _mc.GetInstalledVersions(_config.GameDirectory);
+        }
+        catch (Exception ex)
+        {
+            _installed = new List<InstalledVersion>();
+            _log.Write("扫描已安装版本失败：" + ex.Message, "ERROR");
+        }
+        var ids = _installed.Select(v => v.Id).ToList();
+        string? sel = !string.IsNullOrEmpty(preferId) ? preferId : _config.LastVersion;
+        if (sel == null || !ids.Any(id => string.Equals(id, sel, StringComparison.OrdinalIgnoreCase)))
+            sel = _installed.Count > 0 ? _installed[0].Id : null;
+        _selectedVersionId = sel;
+        _config.LastVersion = sel ?? "";
+        string? name = _launchPage.Username;
+        _config.Username = string.IsNullOrWhiteSpace(name) ? _config.Username : name;
+        _config.MemoryMB = _launchPage.MemoryMB;
+        AppPaths.SaveConfig(_config);
+
+        _downloadPage.SetInstalled(ids);
+        _versionsPage.SetVersions(_installed, sel);
+        _launchPage.SetInstalled(_installed, sel);
+        UpdateSidebar();
+    }
+
+    private void SelectVersionAndSync(string? id)
+    {
+        if (string.Equals(_selectedVersionId, id, StringComparison.OrdinalIgnoreCase)) return;
+        _selectedVersionId = id;
+        _config.LastVersion = id ?? "";
+        _launchPage.SelectVersion(id);
+        _versionsPage.SelectVersion(id);
+        UpdateSidebar();
+        AppPaths.SaveConfig(_config);
+    }
+
+    private async Task LoadManifestAsync(bool force)
+    {
+        int requestId = ++_manifestRequestId;
+        if (_manifest == null)
+            _downloadPage.SetLoading("正在获取 Mojang 官方版本列表…");
+        if (force) _log.Write("正在刷新 Mojang 官方版本列表…");
+        try
+        {
+            var manifest = await _mc.GetManifestAsync(force, CancellationToken.None);
+            if (requestId != _manifestRequestId) return;
+            _manifest = manifest;
+            var ids = _installed.Select(v => v.Id);
+            _downloadPage.SetManifest(manifest, ids);
+            _launchPage.SetManifest(manifest);
+            _log.Write($"官方版本列表已加载：共 {manifest.Versions.Count} 个版本，最新正式版 {manifest.Latest.Release}，最新快照 {manifest.Latest.Snapshot}。");
+        }
+        catch (Exception ex)
+        {
+            if (requestId != _manifestRequestId) return;
+            _log.Write("获取官方版本列表失败：" + ex.Message, "ERROR");
+            if (_manifest == null)
+            {
+                _downloadPage.SetLoadError("无法获取 Mojang 官方版本列表。\n请检查网络连接后点击「刷新列表」。");
+                _idleStatus = "获取版本列表失败，详情见日志";
+                UpdateIdleFooter();
+            }
+        }
+    }
+
+    private void ShowPage(string key)
+    {
+        if (!_pages.ContainsKey(key)) return;
+        _currentPage = key;
+        foreach (var kv in _pages) kv.Value.Visible = kv.Key == key;
+        foreach (var kv in _navButtons) kv.Value.Selected = kv.Key == key;
+        _titleBarPage.Text = _pageTitles.GetValueOrDefault(key, "");
+        if (key == "logs") _logsPage.ScrollToEnd();
+    }
+
+    private void SetBusy(bool busy)
+    {
+        _busy = busy;
+        if (busy)
+        {
+            _footerProgress.Value = 0;
+            _footerPercent.Text = "0%";
+            _footerProgress.Visible = true;
+            _footerPercent.Visible = true;
+            _cancelButton.Visible = true;
+            _cancelButton.Enabled = true;
+            _footerRight.Visible = false;
+        }
+        else
+        {
+            _footerProgress.Visible = false;
+            _footerPercent.Visible = false;
+            _cancelButton.Visible = false;
+            _footerRight.Visible = true;
+            _footerStatus.Text = _idleStatus;
+        }
+        _footerRow.Height = busy ? 76 : 36;
+        _launchPage.SetBusy(busy);
+        _downloadPage.SetBusy(busy);
+        _versionsPage.SetBusy(busy);
+        _settingsPage.SetBusy(busy);
+        LayoutFooter();
+        if (!busy) UpdateIdleFooter();
+    }
+
+    private void EndOperation()
+    {
+        try { _cts?.Dispose(); } catch { }
+        _cts = null;
+        SetBusy(false);
+    }
+
+    private void LayoutFooter()
+    {
+        int w = _footer.ClientSize.Width;
+        if (w <= 0) return;
+        if (_busy)
+        {
+            _footerStatus.SetBounds(24, 9, Math.Max(80, w - 150), 22);
+            _footerPercent.SetBounds(w - 124, 9, 96, 22);
+            _footerProgress.SetBounds(24, 48, Math.Max(80, w - 48), 8);
+            _cancelButton.SetBounds(w - 112, 22, 88, 32);
+        }
+        else
+        {
+            _footerStatus.SetBounds(24, 7, Math.Max(80, w - 210), 20);
+            _footerRight.Location = new Point(Math.Max(24, w - 24 - _footerRight.Width), 8);
+        }
+    }
+
+    private void UpdateIdleFooter()
+    {
+        if (!_busy) _footerStatus.Text = _idleStatus;
+    }
+
+    private void SetStage(string text)
+    {
+        _stageText = text;
+        if (_busy) _footerStatus.Text = text;
+    }
+
+    private void PostStage(string text)
+    {
+        if (IsDisposed || Disposing) return;
+        if (InvokeRequired)
+        {
+            try { BeginInvoke(new Action(() => SetStage(text))); } catch { }
+        }
+        else
+        {
+            SetStage(text);
+        }
+    }
+
+    private void ResetProgress()
+    {
+        _footerProgress.Value = 0;
+        _footerPercent.Text = "0%";
+    }
+
+    private void OnDownloadProgress(DownloadProgress p)
+    {
+        if (!_busy || IsDisposed) return;
+        _footerProgress.Value = p.Fraction;
+        _footerPercent.Text = $"{(int)Math.Floor(p.Fraction * 100)}%";
+        _footerStatus.Text = $"{_stageText}  ·  {SystemInfo.FormatBytes(p.DoneBytes)} / {SystemInfo.FormatBytes(p.TotalBytes)}  ·  {p.FilesDone}/{p.FilesTotal}";
+    }
+
+    private async Task InstallVersionAsync(VersionEntry entry)
+    {
+        if (_busy)
+        {
+            _log.Write("已有任务正在进行，请等待任务结束或先取消。", "WARN");
+            return;
+        }
+        _cts = new CancellationTokenSource();
+        var ct = _cts.Token;
+        SetBusy(true);
+        SetStage($"正在获取 {entry.Id} 的官方版本清单…");
+        ResetProgress();
+        _log.Write($"开始安装 Minecraft {entry.Id}（{VersionListView.TypeLabel(entry.Type)}，发布于 {entry.ReleaseDate:yyyy-MM-dd}）");
+        try
+        {
+            var details = await _mc.GetVersionDetailsAsync(entry, ct);
+            IProgress<DownloadProgress> progress = new Progress<DownloadProgress>(OnDownloadProgress);
+            Action<string> stage = PostStage;
+            await _mc.InstallVersionAsync(details, entry, _config.GameDirectory, _config.DownloadThreads,
+                true, progress, stage, ct);
+            RefreshInstalled(entry.Id);
+
+            ResetProgress();
+            SetStage("准备官方 Java 运行时…");
+            var java = await _javaService.EnsureAsync(details, _config.DownloadThreads, progress, stage, ct);
+            _log.Write($"Java 运行时已就绪：{java.VersionName}（{java.JavaExecutable}）");
+            var language = _downloadPage.SelectedLanguage;
+            string appliedCode = GameLanguages.Apply(_config.GameDirectory, details, language);
+            _config.LanguageCode = language.Id;
+            AppPaths.SaveConfig(_config);
+            _log.Write($"游戏语言已设置为 {language.DisplayName}（lang:{appliedCode}）。");
+            _log.Write($"Minecraft {entry.Id} 安装完成，可立即启动。");
+            _idleStatus = $"安装完成：Minecraft {entry.Id}";
+            ShowPage("launch");
+        }
+        catch (OperationCanceledException)
+        {
+            _idleStatus = "已取消安装";
+            _log.Write($"已取消安装 Minecraft {entry.Id}。", "WARN");
+        }
+        catch (Exception ex)
+        {
+            _idleStatus = "安装失败，详情见日志";
+            _log.Write($"安装 {entry.Id} 失败：{ex.Message}", "ERROR");
+            if (!IsDisposed)
+                MessageBox.Show(this, "安装失败：\n" + ex.Message, "MCL", MessageBoxButtons.OK, MessageBoxIcon.Error);
+        }
+        finally
+        {
+            EndOperation();
+        }
+    }
+
+    private async Task StartGameAsync(string? id)
+    {
+        if (_busy || _gameRunning)
+        {
+            if (_gameRunning) _log.Write("游戏已在运行中。", "WARN");
+            return;
+        }
+        id ??= _selectedVersionId;
+        if (string.IsNullOrEmpty(id))
+        {
+            ShowPage("download");
+            return;
+        }
+        var installed = _installed.FirstOrDefault(v => string.Equals(v.Id, id, StringComparison.OrdinalIgnoreCase));
+        if (installed == null)
+        {
+            RefreshInstalled(id);
+            installed = _installed.FirstOrDefault(v => string.Equals(v.Id, id, StringComparison.OrdinalIgnoreCase));
+            if (installed == null)
+            {
+                MessageBox.Show(this, $"未找到已安装的版本：{id}。请重新安装后再启动。", "MCL",
+                    MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return;
+            }
+        }
+
+        string username = _launchPage.Username;
+        if (username.Length < 1 || username.Length > 16 || username.Any(char.IsWhiteSpace))
+        {
+            MessageBox.Show(this, "玩家名称需为 1–16 个字符，且不能包含空格。", "MCL",
+                MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            ShowPage("launch");
+            _launchPage.FocusUsername();
+            return;
+        }
+
+        _config.Username = username;
+        _config.MemoryMB = _launchPage.MemoryMB;
+        _config.LastVersion = id;
+        AppPaths.SaveConfig(_config);
+
+        _cts = new CancellationTokenSource();
+        var ct = _cts.Token;
+        SetBusy(true);
+        SetStage("校对游戏文件…");
+        ResetProgress();
+        _log.Write($"准备启动 Minecraft {id}（玩家 {username}，内存 {_config.MemoryMB} MB）…");
+        try
+        {
+            IProgress<DownloadProgress> progress = new Progress<DownloadProgress>(OnDownloadProgress);
+            Action<string> stage = PostStage;
+            await _mc.PrepareForLaunchAsync(installed, _config.GameDirectory, _config.DownloadThreads,
+                false, progress, stage, ct);
+
+            var details = VersionDetails.Parse(await File.ReadAllTextAsync(installed.JsonPath, ct));
+            string optionsPath = Path.Combine(_config.GameDirectory, "options.txt");
+            if (!File.Exists(optionsPath))
+            {
+                var defaultLanguage = GameLanguages.Find(_config.LanguageCode);
+                string appliedCode = GameLanguages.Apply(_config.GameDirectory, details, defaultLanguage);
+                _log.Write($"未找到 options.txt，已应用默认语言：{defaultLanguage.DisplayName}（lang:{appliedCode}）。");
+            }
+            JavaRuntimeInfo java;
+            if (_config.UseOfficialJava)
+            {
+                ResetProgress();
+                SetStage("检查官方 Java 运行时…");
+                java = await _javaService.EnsureAsync(details, _config.DownloadThreads, progress, stage, ct);
+            }
+            else
+            {
+                ResetProgress();
+                SetStage("验证自定义 Java…");
+                java = await _javaService.InspectCustomJavaAsync(_config.CustomJavaPath, ct);
+            }
+
+            if (java.MajorVersion > 0 && details.JavaMajor > 0 && java.MajorVersion < details.JavaMajor)
+                throw new InvalidOperationException(
+                    $"Minecraft {id} 需要 Java {details.JavaMajor} 或更高版本，当前 Java 为 {java.MajorVersion}。请在设置中改回自动使用官方 Java，或选择更高版本的 Java。");
+
+            ct.ThrowIfCancellationRequested();
+            SetStage("正在启动游戏…");
+            var plan = LaunchBuilder.Build(details, _config.GameDirectory, installed.Directory, installed.JarPath,
+                java.JavaExecutable, "1.0.0", username, _config.MemoryMB);
+            _log.Write($"使用 Java：{java.VersionName}（{java.JavaExecutable}）");
+            if (details.JavaMajor > 0 && java.MajorVersion > details.JavaMajor)
+                _log.Write($"Java {java.MajorVersion} 高于版本声明的 Java {details.JavaMajor}；如遇到兼容问题，请在设置中改用自动官方运行时。", "WARN");
+            _log.Write("启动参数：" + plan.ArgumentDisplay);
+
+            var proc = new Process { StartInfo = plan.StartInfo, EnableRaisingEvents = true };
+            proc.Exited += (s, e) =>
+            {
+                if (IsDisposed || Disposing || !IsHandleCreated) return;
+                try { BeginInvoke(new Action(() => HandleGameExited(proc))); } catch { }
+            };
+            if (!proc.Start()) throw new InvalidOperationException("无法启动游戏进程。");
+            _gameProcess = proc;
+            _gameRunning = true;
+            _runningVersionId = id;
+            _launchPage.SetRunning(true, id);
+            _versionsPage.SetRunning(true);
+            UpdateSidebar();
+            _idleStatus = $"游戏已启动：Minecraft {id}（PID {proc.Id}）";
+            _log.Write($"游戏已启动：Minecraft {id}，PID {proc.Id}。");
+        }
+        catch (OperationCanceledException)
+        {
+            _idleStatus = "已取消启动";
+            _log.Write("已取消启动。", "WARN");
+        }
+        catch (Exception ex)
+        {
+            _idleStatus = "启动失败，详情见日志";
+            _log.Write("启动失败：" + ex.Message, "ERROR");
+            if (!IsDisposed)
+                MessageBox.Show(this, "启动失败：\n" + ex.Message, "MCL", MessageBoxButtons.OK, MessageBoxIcon.Error);
+        }
+        finally
+        {
+            EndOperation();
+        }
+    }
+
+    private void HandleGameExited(Process proc)
+    {
+        if (!ReferenceEquals(_gameProcess, proc)) return;
+        int exitCode = 0;
+        try { if (proc.HasExited) exitCode = proc.ExitCode; } catch { }
+        string? id = _runningVersionId;
+        _gameProcess = null;
+        _gameRunning = false;
+        _runningVersionId = null;
+        _launchPage.SetRunning(false, null);
+        _versionsPage.SetRunning(false);
+        UpdateSidebar();
+        if (_launchPage.SelectedVersionId != id)
+        {
+            // Keep launcher selection unchanged; only running state was cleared.
+        }
+        _log.Write($"游戏已退出：Minecraft {id}，退出代码 {exitCode}。" +
+                   (exitCode != 0 ? " 可查看游戏目录下 logs\\latest.log 获取详情。" : ""),
+            exitCode == 0 ? "INFO" : "WARN");
+        if (!_busy)
+        {
+            _idleStatus = exitCode == 0 ? "游戏已退出" : $"游戏异常退出（代码 {exitCode}），详情见日志";
+            UpdateIdleFooter();
+        }
+    }
+
+    private void DeleteVersion(InstalledVersion version)
+    {
+        if (_busy || _gameRunning) return;
+        var result = MessageBox.Show(this,
+            $"确定删除已安装的版本 {version.Id} 吗？\n\n仅删除版本目录：\n{version.Directory}\n\n存档、资源文件和本地库不会删除。",
+            "删除版本", MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2);
+        if (result != DialogResult.Yes) return;
+        try
+        {
+            _mc.DeleteVersion(version, _config.GameDirectory);
+            RefreshInstalled(null);
+            _idleStatus = $"已删除版本：{version.Id}";
+            UpdateIdleFooter();
+        }
+        catch (Exception ex)
+        {
+            _log.Write("删除版本失败：" + ex.Message, "ERROR");
+            MessageBox.Show(this, "删除失败：\n" + ex.Message, "MCL", MessageBoxButtons.OK, MessageBoxIcon.Error);
+        }
+    }
+
+    private void ApplySettings(AppConfig cfg)
+    {
+        bool dirChanged = !string.Equals(Path.GetFullPath(cfg.GameDirectory), Path.GetFullPath(_config.GameDirectory), StringComparison.OrdinalIgnoreCase);
+        _config.GameDirectory = cfg.GameDirectory;
+        _config.DownloadThreads = cfg.DownloadThreads;
+        _config.UseOfficialJava = cfg.UseOfficialJava;
+        _config.CustomJavaPath = cfg.CustomJavaPath;
+        _config.Normalize();
+        AppPaths.SaveConfig(_config);
+        UpdateConfigUi();
+        _idleStatus = "设置已保存";
+        UpdateIdleFooter();
+        _log.Write($"设置已保存：游戏目录 {_config.GameDirectory}，下载线程 {_config.DownloadThreads}，Java {(_config.UseOfficialJava ? "自动（官方运行时）" : "自定义 " + _config.CustomJavaPath)}");
+        RefreshInstalled(dirChanged ? null : _selectedVersionId);
+    }
+
+    private void OpenFolder(string? path)
+    {
+        try
+        {
+            if (string.IsNullOrWhiteSpace(path)) path = _config.GameDirectory;
+            Directory.CreateDirectory(path);
+            Process.Start(new ProcessStartInfo("explorer.exe", "\"" + path + "\"") { UseShellExecute = true });
+        }
+        catch (Exception ex)
+        {
+            _log.Write("打开目录失败：" + ex.Message, "WARN");
+        }
+    }
+
+    private void AttachDrag(Control control)
+    {
+        control.MouseDown += (s, e) =>
+        {
+            if (e.Button != MouseButtons.Left) return;
+            if (e.Clicks >= 2)
+            {
+                ToggleMaximize();
+                return;
+            }
+            ReleaseCapture();
+            SendMessage(Handle, WM_NCLBUTTONDOWN, (IntPtr)HTCAPTION, IntPtr.Zero);
+        };
+    }
+
+    private void ToggleMaximize()
+    {
+        if (WindowState == FormWindowState.Normal)
+        {
+            _restoreBounds = Bounds;
+            MaximizedBounds = Screen.FromControl(this).WorkingArea;
+            WindowState = FormWindowState.Maximized;
+        }
+        else
+        {
+            WindowState = FormWindowState.Normal;
+            if (_restoreBounds.Width > 0 && _restoreBounds.Height > 0)
+                Bounds = _restoreBounds;
+        }
+        _maxButton.Kind = WindowState == FormWindowState.Maximized ? WindowButtonKind.Restore : WindowButtonKind.Maximize;
+        _resizeGrip.Visible = WindowState == FormWindowState.Normal;
+    }
+
+    protected override void OnFormClosing(FormClosingEventArgs e)
+    {
+        if (_busy)
+        {
+            var result = MessageBox.Show(this, "后台任务仍在进行，确定退出 MCL 吗？", "MCL",
+                MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2);
+            if (result != DialogResult.Yes)
+            {
+                e.Cancel = true;
+                return;
+            }
+            try { _cts?.Cancel(); } catch { }
+        }
+        string name = _launchPage.Username;
+        if (name.Length is >= 1 and <= 16) _config.Username = name;
+        _config.MemoryMB = _launchPage.MemoryMB;
+        _config.Normalize();
+        AppPaths.SaveConfig(_config);
+        _log.Write("MCL 已关闭。");
+        base.OnFormClosing(e);
+    }
+
+    protected override void OnFormClosed(FormClosedEventArgs e)
+    {
+        try { _cts?.Dispose(); } catch { }
+        try { _log.Dispose(); } catch { }
+        base.OnFormClosed(e);
+    }
+}

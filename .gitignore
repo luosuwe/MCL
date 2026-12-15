@@ -1,0 +1,7 @@
+.tools/
+.testdata/
+**/bin/
+**/obj/
+dist/
+release/
+*.user
