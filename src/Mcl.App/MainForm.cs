@@ -118,9 +118,6 @@ internal sealed class MainForm : Form
     private bool _modsInstallBusy;
     private string _modsLoadedKey = "";
     private CancellationTokenSource? _modsSearchCts;
-    private readonly System.Windows.Forms.Timer _pageAnimTimer = new() { Interval = 15 };
-    private Control? _animatingPage;
-    private long _pageAnimStart;
     private Point _gripStartMouse;
     private Size _gripStartSize;
 
@@ -136,7 +133,6 @@ internal sealed class MainForm : Form
         _injector = new AuthlibInjectorService(_log);
         _fabricService = new FabricService(_log);
         _modrinth = new ModrinthService(_log);
-        _pageAnimTimer.Tick += (s, e) => StepPageAnimation();
 
         AutoScaleMode = AutoScaleMode.Dpi;
         AutoScaleDimensions = new SizeF(96F, 96F);
@@ -514,20 +510,9 @@ internal sealed class MainForm : Form
         foreach (var page in _pages.Values)
         {
             page.Visible = false;
-            page.Dock = DockStyle.None;
-            page.Bounds = _pageHost.ClientRectangle;
+            page.Dock = DockStyle.Fill;
             _pageHost.Controls.Add(page);
         }
-        _pageHost.Resize += (s, e) =>
-        {
-            foreach (var page in _pages.Values)
-            {
-                if (page == _animatingPage)
-                    page.Bounds = new Rectangle(page.Left, 0, _pageHost.ClientSize.Width, _pageHost.ClientSize.Height);
-                else
-                    page.Bounds = new Rectangle(0, 0, _pageHost.ClientSize.Width, _pageHost.ClientSize.Height);
-            }
-        };
     }
 
     private void WireEvents()
@@ -624,6 +609,7 @@ internal sealed class MainForm : Form
 
     private void UpdateModsTarget()
     {
+        ModIconCache.Configure(_config.GameDirectory);
         var installed = _installed.FirstOrDefault(v =>
             string.Equals(v.Id, _selectedVersionId, StringComparison.OrdinalIgnoreCase));
         bool isFabric = installed != null && string.Equals(installed.Loader, "fabric", StringComparison.OrdinalIgnoreCase);
@@ -639,6 +625,7 @@ internal sealed class MainForm : Form
             _modsLoadedKey = "";
         }
         _modsPage.SetTarget(isFabric, baseVersion, isFabric ? installed!.Id : null, installed != null);
+        _modsPage.SetInstalledProjects(ModInstallStore.LoadProjectIds(_config.GameDirectory));
     }
 
     private async Task EnsureModsLoadedAsync(bool force = false)
@@ -710,7 +697,7 @@ internal sealed class MainForm : Form
             if (!string.Equals(target.Loader, "fabric", StringComparison.OrdinalIgnoreCase))
             {
                 string baseVersion = string.IsNullOrWhiteSpace(target.GameVersion) ? target.Id : target.GameVersion;
-                _modsPage.SetStatus($"正在为 Minecraft {baseVersion} 安装 Fabric…");
+                _modsPage.SetIndeterminate($"正在为 Minecraft {baseVersion} 安装 Fabric…");
                 target = await _fabricService.EnsureFabricAsync(_config.GameDirectory, target, CancellationToken.None,
                     stage => { _log.Write("Fabric：" + stage); _modsPage.SetStatus(stage); });
                 RefreshInstalled(target.Id);
@@ -723,16 +710,29 @@ internal sealed class MainForm : Form
             string mcVersion = string.IsNullOrWhiteSpace(target.GameVersion) ? target.Id : target.GameVersion;
             string modsDir = Path.Combine(_config.GameDirectory, "mods");
             Directory.CreateDirectory(modsDir);
-            _modsPage.SetStatus($"正在解析并下载「{hit.Title}」及必需依赖…");
-            var files = await _modrinth.InstallProjectAsync(hit.ProjectId, mcVersion, "fabric", modsDir,
-                CancellationToken.None, message =>
+            _modsPage.SetIndeterminate($"正在解析「{hit.Title}」及必需依赖…");
+            string lastLoggedFile = "";
+            var installProgress = new Progress<ModrinthInstallProgress>(p =>
+            {
+                _modsPage.SetInstallProgress(p);
+                if (!string.IsNullOrEmpty(p.CurrentFile) &&
+                    !string.Equals(p.CurrentFile, lastLoggedFile, StringComparison.OrdinalIgnoreCase))
                 {
-                    _log.Write(message);
-                    _modsPage.SetStatus(message);
-                });
-            string summary = $"已安装「{hit.Title}」：{files.Count} 个文件（含必需依赖）。重启 Fabric 版本后生效。";
+                    lastLoggedFile = p.CurrentFile;
+                    _log.Write($"模组下载：{p.CurrentFile}（{p.FilesDone}/{p.FilesTotal}）");
+                }
+            });
+            var result = await _modrinth.InstallProjectAsync(hit.ProjectId, mcVersion, "fabric", modsDir,
+                installProgress, CancellationToken.None);
+            bool recorded = ModInstallStore.Record(_config.GameDirectory, result.Items);
+            string summary = $"已安装「{hit.Title}」：{result.Items.Count} 个文件（含必需依赖）。重启 Fabric 版本后生效。";
             _modsPage.SetExternalBusy(false);
             _modsPage.FinishInstall(hit.ProjectId, true, summary);
+            var installedIds = new HashSet<string>(ModInstallStore.LoadProjectIds(_config.GameDirectory), StringComparer.OrdinalIgnoreCase);
+            foreach (var item in result.Items) installedIds.Add(item.ProjectId);
+            _modsPage.SetInstalledProjects(installedIds);
+            if (!recorded)
+                _log.Write("模组安装记录保存失败；本次会话仍显示已安装，下次启动可能需要重新安装。", "WARN");
             _log.Write(summary);
         }
         catch (Exception ex)
@@ -760,12 +760,13 @@ internal sealed class MainForm : Form
         if (target == null || string.Equals(target.Loader, "fabric", StringComparison.OrdinalIgnoreCase)) return;
         _modsInstallBusy = true;
         _modsPage.SetExternalBusy(true);
+        _modsPage.SetIndeterminate("正在安装 Fabric…");
         try
         {
             string baseVersion = string.IsNullOrWhiteSpace(target.GameVersion) ? target.Id : target.GameVersion;
-            _modsPage.SetStatus($"正在为 Minecraft {baseVersion} 安装 Fabric…");
+            _modsPage.SetIndeterminate($"正在为 Minecraft {baseVersion} 安装 Fabric…");
             var fabric = await _fabricService.EnsureFabricAsync(_config.GameDirectory, target, CancellationToken.None,
-                stage => { _log.Write("Fabric：" + stage); _modsPage.SetStatus(stage); });
+                stage => { _log.Write("Fabric：" + stage); _modsPage.SetIndeterminate(stage); });
             RefreshInstalled(fabric.Id);
             _log.Write($"Fabric 实例已就绪：{fabric.Id}。");
         }
@@ -780,6 +781,7 @@ internal sealed class MainForm : Form
         {
             _modsInstallBusy = false;
             _modsPage.SetExternalBusy(false);
+            _modsPage.EndProgress();
             if (_currentPage == "mods") await EnsureModsLoadedAsync(force: true);
         }
     }
@@ -880,51 +882,12 @@ internal sealed class MainForm : Form
     private void ShowPage(string key)
     {
         if (!_pages.ContainsKey(key)) return;
-        var page = _pages[key];
-        bool alreadyVisible = string.Equals(_currentPage, key, StringComparison.Ordinal) && page.Visible;
         _currentPage = key;
         foreach (var kv in _pages) kv.Value.Visible = kv.Key == key;
         foreach (var kv in _navButtons) kv.Value.Selected = kv.Key == key;
         _titleBarPage.Text = _pageTitles.GetValueOrDefault(key, "");
         if (key == "logs") _logsPage.ScrollToEnd();
-        if (!alreadyVisible)
-        {
-            page.Bounds = new Rectangle(18, 0, _pageHost.ClientSize.Width, _pageHost.ClientSize.Height);
-            _animatingPage = page;
-            _pageAnimStart = Environment.TickCount64;
-            _pageAnimTimer.Stop();
-            _pageAnimTimer.Start();
-        }
-        else
-        {
-            page.Bounds = _pageHost.ClientRectangle;
-        }
-        page.Visible = true;
-        page.BringToFront();
         if (key == "mods") _ = EnsureModsLoadedAsync();
-    }
-
-    private void StepPageAnimation()
-    {
-        var page = _animatingPage;
-        if (page == null || page.IsDisposed)
-        {
-            _pageAnimTimer.Stop();
-            _animatingPage = null;
-            return;
-        }
-        double t = Math.Clamp((Environment.TickCount64 - _pageAnimStart) / 190.0, 0, 1);
-        double eased = 1 - Math.Pow(1 - t, 3);
-        page.Left = (int)Math.Round(18 * (1 - eased));
-        page.Top = 0;
-        page.Width = _pageHost.ClientSize.Width;
-        page.Height = _pageHost.ClientSize.Height;
-        if (t >= 1)
-        {
-            page.Left = 0;
-            _animatingPage = null;
-            _pageAnimTimer.Stop();
-        }
     }
 
     private void SetBusy(bool busy)
@@ -1127,6 +1090,11 @@ internal sealed class MainForm : Form
         {
             IProgress<DownloadProgress> progress = new Progress<DownloadProgress>(OnDownloadProgress);
             Action<string> stage = PostStage;
+            if (string.Equals(installed.Loader, "fabric", StringComparison.OrdinalIgnoreCase))
+            {
+                SetStage("检查 Fabric 实例库文件…");
+                installed = await _fabricService.RepairIfNeededAsync(_config.GameDirectory, installed, ct, PostStage);
+            }
             await _mc.PrepareForLaunchAsync(installed, _config.GameDirectory, _config.DownloadThreads,
                 false, progress, stage, ct);
 
@@ -1221,7 +1189,7 @@ internal sealed class MainForm : Form
             }
             SetStage("正在启动游戏…");
             var plan = LaunchBuilder.Build(details, _config.GameDirectory, installed.Directory, installed.JarPath,
-                java.JavaExecutable, "1.0.5", launchAccount, _config.MemoryMB);
+                java.JavaExecutable, "1.0.6", launchAccount, _config.MemoryMB);
             _log.Write($"使用 Java：{java.VersionName}（{java.JavaExecutable}）");
             if (details.JavaMajor > 0 && java.MajorVersion > details.JavaMajor)
                 _log.Write($"Java {java.MajorVersion} 高于版本声明的 Java {details.JavaMajor}；如遇到兼容问题，请在设置中改用自动官方运行时。", "WARN");

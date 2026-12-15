@@ -80,6 +80,31 @@ public sealed class ModrinthProjectInfo
     public string[] Loaders { get; set; } = Array.Empty<string>();
 }
 
+public sealed class ModrinthInstallProgress
+{
+    public long DoneBytes { get; set; }
+    public long TotalBytes { get; set; }
+    public int FilesDone { get; set; }
+    public int FilesTotal { get; set; }
+    public string CurrentFile { get; set; } = "";
+    public double Fraction => TotalBytes > 0
+        ? Math.Clamp(DoneBytes / (double)TotalBytes, 0, 1)
+        : FilesTotal > 0 ? Math.Clamp(FilesDone / (double)FilesTotal, 0, 1) : 0;
+}
+
+public sealed class ModrinthInstallItem
+{
+    public string ProjectId { get; set; } = "";
+    public string ProjectName { get; set; } = "";
+    public string FileName { get; set; } = "";
+}
+
+public sealed class ModrinthInstallResult
+{
+    public List<ModrinthInstallItem> Items { get; set; } = new();
+    public List<string> Files => Items.Select(i => i.FileName).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+}
+
 /// <summary>Modrinth public API client: search, compatible file lookup and installing mods with required dependencies.</summary>
 public sealed class ModrinthService
 {
@@ -208,23 +233,81 @@ public sealed class ModrinthService
         return v;
     }
 
+    private sealed record ResolvedFile(ModrinthVersionInfo Version, ModrinthFile File);
+
     /// <summary>
-    /// Download a mod and all required dependencies into modsDir.
-    /// Returns installed file names. Existing files with matching hashes are skipped.
+    /// Resolve and download a mod plus all required dependencies into modsDir,
+    /// reporting byte-level progress to the caller.
     /// </summary>
-    public async Task<List<string>> InstallProjectAsync(string projectId, string gameVersion, string loader,
-        string modsDir, CancellationToken ct = default, Action<string>? progress = null)
+    public async Task<ModrinthInstallResult> InstallProjectAsync(string projectId, string gameVersion, string loader,
+        string modsDir, IProgress<ModrinthInstallProgress>? progress = null, CancellationToken ct = default)
     {
         Directory.CreateDirectory(modsDir);
+        var resolved = new List<ResolvedFile>();
         var visited = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        var installed = new List<string>();
-        await InstallRecursiveAsync(projectId, null, gameVersion, loader, modsDir, visited, installed, progress, 0, ct)
-            .ConfigureAwait(false);
-        return installed;
+        await ResolveRecursiveAsync(projectId, null, gameVersion, loader, resolved, visited, 0, ct).ConfigureAwait(false);
+        long totalBytes = resolved.Sum(r => Math.Max(0, r.File.Size));
+        long doneBytes = 0;
+        int filesDone = 0;
+        int filesTotal = resolved.Count;
+        long lastReport = 0;
+        string currentFile = resolved.Count > 0 ? resolved[0].File.Filename : "";
+
+        void Report(string file, bool force)
+        {
+            long now = Environment.TickCount64;
+            if (!force && now - lastReport < 70) return;
+            lastReport = now;
+            progress?.Report(new ModrinthInstallProgress
+            {
+                DoneBytes = doneBytes,
+                TotalBytes = Math.Max(totalBytes, doneBytes),
+                FilesDone = filesDone,
+                FilesTotal = filesTotal,
+                CurrentFile = file
+            });
+        }
+
+        var result = new ModrinthInstallResult();
+        Report(currentFile, true);
+        foreach (var item in resolved)
+        {
+            ct.ThrowIfCancellationRequested();
+            string fileName = SafeFileName(item.File.Filename, item.Version.Id + ".jar");
+            string target = Path.Combine(modsDir, fileName);
+            if (File.Exists(target) && await FileMatchesAsync(target, item.File, ct).ConfigureAwait(false))
+            {
+                doneBytes += Math.Max(0, item.File.Size);
+                filesDone++;
+                _log?.Write($"模组已存在，跳过：{item.Version.Name} → {fileName}");
+            }
+            else
+            {
+                currentFile = fileName;
+                Report(currentFile, true);
+                long before = doneBytes;
+                long readBytes = await DownloadFileWithProgressAsync(item.File, target, n =>
+                {
+                    doneBytes += n;
+                    Report(fileName, false);
+                }, ct).ConfigureAwait(false);
+                doneBytes = before + Math.Max(item.File.Size, readBytes);
+                filesDone++;
+                _log?.Write($"模组已安装：{item.Version.Name} → {fileName}");
+            }
+            result.Items.Add(new ModrinthInstallItem
+            {
+                ProjectId = item.Version.ProjectId,
+                ProjectName = item.Version.Name,
+                FileName = fileName
+            });
+            Report(currentFile, true);
+        }
+        return result;
     }
 
-    private async Task InstallRecursiveAsync(string? projectId, string? versionId, string gameVersion, string loader,
-        string modsDir, HashSet<string> visited, List<string> installed, Action<string>? progress, int depth, CancellationToken ct)
+    private async Task ResolveRecursiveAsync(string? projectId, string? versionId, string gameVersion, string loader,
+        List<ResolvedFile> resolved, HashSet<string> visited, int depth, CancellationToken ct)
     {
         if (depth > 10) throw new ModrinthException("模组依赖层级过深，已停止自动安装。");
         ModrinthVersionInfo? version;
@@ -240,41 +323,66 @@ public sealed class ModrinthService
         var file = version.Files.FirstOrDefault(f => f.Primary) ??
                    version.Files.FirstOrDefault(f => !string.IsNullOrWhiteSpace(f.Url));
         if (file == null) throw new ModrinthException("模组版本没有可下载的文件。");
-        string fileName = SafeFileName(file.Filename, version.Id + ".jar");
-        string target = Path.Combine(modsDir, fileName);
-        progress?.Invoke($"模组文件：{version.Name} → {fileName}");
-        await DownloadFileAsync(file, target, ct).ConfigureAwait(false);
-        if (!installed.Contains(fileName, StringComparer.OrdinalIgnoreCase)) installed.Add(fileName);
-        _log?.Write($"模组已安装：{version.Name} → {fileName}");
+        resolved.Add(new ResolvedFile(version, file));
 
         foreach (var dep in version.Dependencies)
         {
             if (!string.Equals(dep.DependencyType, "required", StringComparison.OrdinalIgnoreCase)) continue;
             if (string.IsNullOrEmpty(dep.VersionId) && string.IsNullOrEmpty(dep.ProjectId)) continue;
-            await InstallRecursiveAsync(dep.ProjectId, dep.VersionId, gameVersion, loader, modsDir, visited, installed,
-                progress, depth + 1, ct).ConfigureAwait(false);
+            await ResolveRecursiveAsync(dep.ProjectId, dep.VersionId, gameVersion, loader, resolved, visited,
+                depth + 1, ct).ConfigureAwait(false);
         }
     }
 
-    private async Task DownloadFileAsync(ModrinthFile file, string target, CancellationToken ct)
+    private async Task<long> DownloadFileWithProgressAsync(ModrinthFile file, string target,
+        Action<long> onBytes, CancellationToken ct)
     {
-        if (File.Exists(target) && await FileMatchesAsync(target, file, ct).ConfigureAwait(false)) return;
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
         timeout.CancelAfter(TimeSpan.FromSeconds(180));
         using var resp = await Net.Shared.GetAsync(file.Url, HttpCompletionOption.ResponseHeadersRead, timeout.Token).ConfigureAwait(false);
         resp.EnsureSuccessStatusCode();
-        byte[] bytes = await resp.Content.ReadAsByteArrayAsync(timeout.Token).ConfigureAwait(false);
-        if (!string.IsNullOrEmpty(file.Sha512) &&
-            !string.Equals(Convert.ToHexString(SHA512.HashData(bytes)), file.Sha512, StringComparison.OrdinalIgnoreCase))
-            throw new ModrinthException("模组文件 SHA-512 校验失败：" + file.Filename);
-        if (!string.IsNullOrEmpty(file.Sha1) &&
-            !string.Equals(Convert.ToHexString(SHA1.HashData(bytes)), file.Sha1, StringComparison.OrdinalIgnoreCase))
-            throw new ModrinthException("模组文件 SHA-1 校验失败：" + file.Filename);
-
         Directory.CreateDirectory(Path.GetDirectoryName(target)!);
         string temp = target + ".tmp";
-        await File.WriteAllBytesAsync(temp, bytes, ct).ConfigureAwait(false);
-        File.Move(temp, target, true);
+        long totalRead = 0;
+        try
+        {
+            await using (var stream = await resp.Content.ReadAsStreamAsync(timeout.Token).ConfigureAwait(false))
+            await using (var fs = new FileStream(temp, FileMode.Create, FileAccess.Write, FileShare.None, 81920,
+                             FileOptions.Asynchronous))
+            {
+                byte[] buffer = new byte[81920];
+                while (true)
+                {
+                    int read = await stream.ReadAsync(buffer.AsMemory(0, buffer.Length), timeout.Token).ConfigureAwait(false);
+                    if (read <= 0) break;
+                    await fs.WriteAsync(buffer.AsMemory(0, read), timeout.Token).ConfigureAwait(false);
+                    totalRead += read;
+                    onBytes(read);
+                }
+            }
+
+            if (!string.IsNullOrEmpty(file.Sha512))
+            {
+                await using var fs = File.OpenRead(temp);
+                if (!string.Equals(Convert.ToHexString(await SHA512.HashDataAsync(fs, ct).ConfigureAwait(false)),
+                        file.Sha512, StringComparison.OrdinalIgnoreCase))
+                    throw new ModrinthException("模组文件 SHA-512 校验失败：" + file.Filename);
+            }
+            else if (!string.IsNullOrEmpty(file.Sha1))
+            {
+                await using var fs = File.OpenRead(temp);
+                if (!string.Equals(Convert.ToHexString(await SHA1.HashDataAsync(fs, ct).ConfigureAwait(false)),
+                        file.Sha1, StringComparison.OrdinalIgnoreCase))
+                    throw new ModrinthException("模组文件 SHA-1 校验失败：" + file.Filename);
+            }
+            File.Move(temp, target, true);
+            return totalRead;
+        }
+        catch
+        {
+            try { if (File.Exists(temp)) File.Delete(temp); } catch { }
+            throw;
+        }
     }
 
     private static async Task<bool> FileMatchesAsync(string path, ModrinthFile file, CancellationToken ct)

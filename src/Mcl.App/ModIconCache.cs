@@ -11,7 +11,20 @@ namespace Mcl.App;
 internal static class ModIconCache
 {
     private static readonly ConcurrentDictionary<string, Image> Memory = new(StringComparer.OrdinalIgnoreCase);
-    private static readonly string CacheDirectory = Path.Combine(AppPaths.CacheDirectory, "modrinth-icons");
+    private static string CacheDirectory = Path.Combine(AppPaths.CacheDirectory, "modrinth-icons");
+
+    public static void Configure(string gameDirectory)
+    {
+        if (string.IsNullOrWhiteSpace(gameDirectory)) return;
+        try
+        {
+            CacheDirectory = Path.Combine(Path.GetFullPath(gameDirectory), ".mcl", "cache", "modrinth-icons");
+        }
+        catch
+        {
+            CacheDirectory = Path.Combine(AppPaths.CacheDirectory, "modrinth-icons");
+        }
+    }
 
     public static string IconUrl(string projectId)
     {

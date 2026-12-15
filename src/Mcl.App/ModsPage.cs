@@ -10,6 +10,7 @@ internal sealed class ModsPage : UserControl
     private readonly RoundButton _openFolderButton;
     private readonly Label _targetLabel;
     private readonly Label _statusLabel;
+    private readonly ProgressBarEx _progressBar;
     private readonly ModListView _list;
 
     private string _baseVersion = "";
@@ -55,7 +56,7 @@ internal sealed class ModsPage : UserControl
         root.RowStyles.Add(new RowStyle(SizeType.Absolute, 54));
         root.RowStyles.Add(new RowStyle(SizeType.Absolute, 46));
         root.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
-        root.RowStyles.Add(new RowStyle(SizeType.Absolute, 32));
+        root.RowStyles.Add(new RowStyle(SizeType.Absolute, 40));
         Controls.Add(root);
 
         root.Controls.Add(UiKit.MakeHeader("模组库", "搜索 Modrinth 模组，一键下载到 Fabric 的 mods 文件夹"), 0, 0);
@@ -172,12 +173,33 @@ internal sealed class ModsPage : UserControl
         };
         root.Controls.Add(_list, 0, 3);
 
+        var footer = new TableLayoutPanel
+        {
+            Dock = DockStyle.Fill,
+            BackColor = Theme.Bg,
+            ColumnCount = 1,
+            RowCount = 2,
+            Margin = new Padding(0, 4, 0, 0),
+            Padding = new Padding(0)
+        };
+        footer.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        footer.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+        footer.RowStyles.Add(new RowStyle(SizeType.Absolute, 8));
         _statusLabel = UiKit.Label("输入关键词搜索模组；下滑自动加载更多，双击模组查看详情。",
             Theme.F(9f), Theme.Muted, Theme.Bg, maxWidth: true);
         _statusLabel.AutoSize = false;
         _statusLabel.Dock = DockStyle.Fill;
         _statusLabel.TextAlign = ContentAlignment.MiddleLeft;
-        root.Controls.Add(_statusLabel, 0, 4);
+        _progressBar = new ProgressBarEx
+        {
+            Dock = DockStyle.Fill,
+            BackColor = Theme.Bg,
+            Height = 8,
+            Visible = false
+        };
+        footer.Controls.Add(_statusLabel, 0, 0);
+        footer.Controls.Add(_progressBar, 0, 1);
+        root.Controls.Add(footer, 0, 4);
 
         UpdateControls();
     }
@@ -293,6 +315,32 @@ internal sealed class ModsPage : UserControl
         _statusLabel.Text = message;
     }
 
+    public void SetIndeterminate(string message)
+    {
+        _progressBar.Visible = true;
+        _progressBar.IsIndeterminate = true;
+        _statusLabel.Text = message;
+    }
+
+    public void SetInstallProgress(ModrinthInstallProgress progress)
+    {
+        if (!_installing) return;
+        _progressBar.Visible = true;
+        _progressBar.IsIndeterminate = false;
+        _progressBar.Value = progress.Fraction;
+        string bytes = progress.TotalBytes > 0
+            ? $" · {Mcl.Core.SystemInfo.FormatBytes(progress.DoneBytes)} / {Mcl.Core.SystemInfo.FormatBytes(progress.TotalBytes)}"
+            : "";
+        string file = string.IsNullOrWhiteSpace(progress.CurrentFile) ? "正在下载模组…" : "正在下载 " + progress.CurrentFile;
+        _statusLabel.Text = $"{file} · {progress.FilesDone}/{progress.FilesTotal} 个文件{bytes}";
+    }
+
+    public void EndProgress()
+    {
+        _progressBar.Visible = false;
+        _progressBar.IsIndeterminate = false;
+    }
+
     public void SetExternalBusy(bool busy)
     {
         _externalBusy = busy;
@@ -300,6 +348,11 @@ internal sealed class ModsPage : UserControl
     }
 
     public bool IsInstalled(string projectId) => _list.IsInstalled(projectId);
+
+    public void SetInstalledProjects(IEnumerable<string> projectIds)
+    {
+        _list.SetInstalledProjects(projectIds);
+    }
 
     public bool InstallFromDetails(ModrinthSearchHit hit)
     {
@@ -314,6 +367,7 @@ internal sealed class ModsPage : UserControl
         _activeInstallProject = null;
         _list.InstallFinished(projectId, success);
         _list.SetInstalling(null);
+        EndProgress();
         _statusLabel.Text = message;
         UpdateControls();
     }
@@ -324,6 +378,9 @@ internal sealed class ModsPage : UserControl
         _installing = true;
         _activeInstallProject = hit.ProjectId;
         _list.SetInstalling(hit.ProjectId);
+        _progressBar.Visible = true;
+        _progressBar.IsIndeterminate = true;
+        _progressBar.Value = 0;
         _statusLabel.Text = $"正在准备安装「{hit.Title}」…";
         UpdateControls();
         InstallRequested?.Invoke(hit);

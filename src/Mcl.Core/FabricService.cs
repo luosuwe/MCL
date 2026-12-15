@@ -33,6 +33,75 @@ public sealed class FabricService
         string baseVersion = string.IsNullOrWhiteSpace(vanilla.GameVersion) ? vanilla.Id : vanilla.GameVersion;
         stage?.Invoke($"查询 Fabric Loader（Minecraft {baseVersion}）…");
         string loaderVersion = await GetRecommendedLoaderAsync(baseVersion, ct).ConfigureAwait(false);
+        return await BuildFabricVersionAsync(gameDir, vanilla, baseVersion, loaderVersion, null, ct, stage)
+            .ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Rebuilds a Fabric version created by an older MCL build. The old merge
+    /// key dropped platform/classifier libraries (for example LWJGL natives),
+    /// causing "Failed to locate library: lwjgl.dll" at launch.
+    /// </summary>
+    public async Task<InstalledVersion> RepairIfNeededAsync(string gameDir, InstalledVersion fabric,
+        CancellationToken ct = default, Action<string>? stage = null)
+    {
+        if (!string.Equals(fabric.Loader, "fabric", StringComparison.OrdinalIgnoreCase)) return fabric;
+        JsonObject root;
+        try
+        {
+            string text = await File.ReadAllTextAsync(fabric.JsonPath, Encoding.UTF8, ct).ConfigureAwait(false);
+            root = JsonNode.Parse(text)?.AsObject() ?? throw new InvalidDataException("Fabric 版本 JSON 无法解析。");
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            _log.Write("检查 Fabric 版本库文件失败：" + ex.Message, "WARN");
+            return fabric;
+        }
+
+        int schema = 0;
+        if (root["mclFabricSchema"] is JsonValue schemaNode) schemaNode.TryGetValue(out schema);
+        if (schema >= 2) return fabric;
+
+        string baseVersion = root["mclFabricGameVersion"]?.GetValue<string>() ?? "";
+        string loaderVersion = root["mclFabricLoader"]?.GetValue<string>() ?? "";
+        if (string.IsNullOrWhiteSpace(baseVersion) || string.IsNullOrWhiteSpace(loaderVersion))
+        {
+            _log.Write($"Fabric 版本 {fabric.Id} 缺少创建信息，无法自动修复。", "WARN");
+            return fabric;
+        }
+
+        string versionsDir = Path.Combine(gameDir, "versions");
+        string parentDir = Path.Combine(versionsDir, MinecraftService.SafeName(baseVersion));
+        string parentJson = Path.Combine(parentDir, MinecraftService.SafeName(baseVersion) + ".json");
+        string parentJar = Path.Combine(parentDir, MinecraftService.SafeName(baseVersion) + ".jar");
+        if (!File.Exists(parentJson) || !File.Exists(parentJar))
+            throw new InvalidOperationException(
+                $"Fabric 实例 {fabric.Id} 需要官方原版 {baseVersion} 来修复库文件，但找不到该官方版本。请重新安装 Minecraft {baseVersion} 后再启动。");
+
+        var vanilla = new InstalledVersion
+        {
+            Id = baseVersion,
+            Type = "release",
+            Directory = parentDir,
+            JsonPath = parentJson,
+            JarPath = parentJar,
+            GameVersion = baseVersion,
+            Loader = "vanilla"
+        };
+        stage?.Invoke("修复 Fabric 实例的原版本地库…");
+        var repaired = await BuildFabricVersionAsync(gameDir, vanilla, baseVersion, loaderVersion, fabric.Id, ct, stage)
+            .ConfigureAwait(false);
+        _log.Write($"已修复 Fabric 版本的本地库列表（补回 LWJGL 等平台库）：{fabric.Id}。");
+        return repaired;
+    }
+
+    private async Task<InstalledVersion> BuildFabricVersionAsync(string gameDir, InstalledVersion vanilla,
+        string baseVersion, string loaderVersion, string? fixedVersionId, CancellationToken ct, Action<string>? stage)
+    {
         string profileUrl = $"{MetaBase}{Uri.EscapeDataString(baseVersion)}/{Uri.EscapeDataString(loaderVersion)}/profile/json";
         string profileText = await GetStringAsync(profileUrl, ct).ConfigureAwait(false);
         stage?.Invoke("合并 Fabric 与官方原版启动参数…");
@@ -43,9 +112,11 @@ public sealed class FabricService
         var child = JsonNode.Parse(profileText)?.AsObject()
                     ?? throw new InvalidDataException("Fabric 版本 JSON 无法解析。");
 
-        string fabricId = child["id"]?.GetValue<string>() is { Length: > 0 } childId
-            ? childId
-            : $"fabric-loader-{loaderVersion}-{baseVersion}";
+        string fabricId = !string.IsNullOrWhiteSpace(fixedVersionId)
+            ? fixedVersionId!
+            : child["id"]?.GetValue<string>() is { Length: > 0 } childId
+                ? childId
+                : $"fabric-loader-{loaderVersion}-{baseVersion}";
         string mainClass = child["mainClass"]?.GetValue<string>() ?? "";
         if (string.IsNullOrEmpty(mainClass))
             throw new InvalidDataException("Fabric 版本 JSON 缺少主类。");
@@ -56,10 +127,23 @@ public sealed class FabricService
         merged["type"] = "fabric";
         merged.Remove("inheritsFrom");
 
+        var childLibraries = new JsonArray();
+        var childKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        AddLibraries(child["libraries"] as JsonArray, childLibraries, childKeys, dedupeWithinSource: true);
         var libraries = new JsonArray();
-        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        AddLibraries(child["libraries"] as JsonArray, libraries, seen);
-        AddLibraries(parent["libraries"] as JsonArray, libraries, seen);
+        foreach (var lib in childLibraries) libraries.Add(lib?.DeepClone());
+        if (parent["libraries"] is JsonArray parentLibraries)
+        {
+            foreach (var lib in parentLibraries)
+            {
+                if (lib is not JsonObject parentLib) continue;
+                string name = parentLib["name"]?.GetValue<string>() ?? "";
+                // Only suppress a parent library when Fabric supplies the same
+                // coordinate; keep every parent classifier/native entry.
+                if (childKeys.Contains(LibraryKey(name))) continue;
+                libraries.Add(parentLib.DeepClone());
+            }
+        }
         merged["libraries"] = libraries;
 
         var arguments = new JsonObject();
@@ -78,6 +162,7 @@ public sealed class FabricService
         merged["mclFabricGameVersion"] = baseVersion;
         merged["mclFabricLoader"] = loaderVersion;
         merged["mclFabric"] = true;
+        merged["mclFabricSchema"] = 2;
 
         string versionsDir = Path.Combine(gameDir, "versions");
         string targetDir = Path.Combine(versionsDir, MinecraftService.SafeName(fabricId));
@@ -105,7 +190,7 @@ public sealed class FabricService
         };
     }
 
-    private static void AddLibraries(JsonArray? source, JsonArray target, HashSet<string> seen)
+    private static void AddLibraries(JsonArray? source, JsonArray target, HashSet<string> seen, bool dedupeWithinSource)
     {
         if (source == null) return;
         foreach (var item in source)
@@ -113,15 +198,28 @@ public sealed class FabricService
             if (item is not JsonObject obj) continue;
             string name = obj["name"]?.GetValue<string>() ?? "";
             string key = LibraryKey(name);
-            if (key.Length > 0 && !seen.Add(key)) continue;
+            if (dedupeWithinSource && key.Length > 0 && !seen.Add(key)) continue;
             target.Add(obj.DeepClone());
         }
     }
 
     private static string LibraryKey(string mavenName)
     {
-        string[] parts = mavenName.Split(':');
-        return parts.Length >= 2 ? parts[0] + ":" + parts[1] : mavenName;
+        string name = mavenName;
+        int at = name.IndexOf('@');
+        string extension = "";
+        if (at >= 0)
+        {
+            extension = name[at..];
+            name = name[..at];
+        }
+        string[] parts = name.Split(':');
+        if (parts.Length < 2) return mavenName;
+        string key = parts[0] + ":" + parts[1];
+        // Include classifier (4th part) and any further qualifiers so that
+        // e.g. org.lwjgl:lwjgl and org.lwjgl:lwjgl:natives-windows coexist.
+        for (int i = 3; i < parts.Length; i++) key += ":" + parts[i];
+        return key + extension;
     }
 
     private async Task<string> GetRecommendedLoaderAsync(string baseVersion, CancellationToken ct)

@@ -53,6 +53,8 @@ internal sealed class RoundButton : Button
     private ButtonKind _kind = ButtonKind.Primary;
     private bool _selected;
     private string _icon = "";
+    private Rectangle _navBaseBounds;
+    private bool _navBaseValid;
 
     public ButtonKind Kind
     {
@@ -81,6 +83,8 @@ internal sealed class RoundButton : Button
                  ControlStyles.SupportsTransparentBackColor, true);
         FlatStyle = FlatStyle.Flat;
         FlatAppearance.BorderSize = 0;
+        FlatAppearance.MouseOverBackColor = Color.Transparent;
+        FlatAppearance.MouseDownBackColor = Color.Transparent;
         UseVisualStyleBackColor = false;
         BackColor = Theme.Bg;
         ForeColor = Theme.Text;
@@ -92,14 +96,14 @@ internal sealed class RoundButton : Button
         {
             float hover = MoveTowards(_hoverAmount, _hover ? 1f : 0f, 0.18f);
             float down = MoveTowards(_downAmount, _down ? 1f : 0f, 0.26f);
-            if (Math.Abs(hover - _hoverAmount) < 0.0001f && Math.Abs(down - _downAmount) < 0.0001f)
-            {
-                _animTimer.Stop();
-                return;
-            }
+            bool changed = Math.Abs(hover - _hoverAmount) > 0.0001f || Math.Abs(down - _downAmount) > 0.0001f;
             _hoverAmount = hover;
             _downAmount = down;
-            Invalidate();
+            if (Kind == ButtonKind.Nav) ApplyNavBounds();
+            if (changed || Kind == ButtonKind.Nav) Invalidate();
+            if (Math.Abs(hover - (_hover ? 1f : 0f)) < 0.0001f &&
+                Math.Abs(down - (_down ? 1f : 0f)) < 0.0001f)
+                _animTimer.Stop();
         };
     }
 
@@ -129,8 +133,9 @@ internal sealed class RoundButton : Button
                 border = Color.FromArgb(92, 43, 53);
                 break;
             case ButtonKind.Nav:
-                bg = _selected ? Theme.Accent : Blend(Blend(Color.Transparent, Theme.Surface2, _hoverAmount), Theme.Surface3, _downAmount);
-                fg = _selected ? Color.White : Blend(Theme.Muted, Theme.Text, Math.Max(_hoverAmount, _downAmount));
+                // Menu buttons only grow on hover; no color flash/background change.
+                bg = _selected ? Theme.Accent : Color.Transparent;
+                fg = _selected ? Color.White : Theme.Muted;
                 break;
             default: // Ghost
                 bg = !Enabled ? Color.Transparent : Blend(Blend(Color.Transparent, Theme.Surface2, _hoverAmount), Theme.Surface3, _downAmount);
@@ -152,6 +157,14 @@ internal sealed class RoundButton : Button
             g.DrawPath(pen, path);
         }
 
+        float contentScale = Kind == ButtonKind.Nav ? 1f + 0.055f * _hoverAmount : 1f;
+        var contentState = g.Save();
+        if (contentScale > 1.0005f)
+        {
+            g.TranslateTransform(Width / 2f, Height / 2f);
+            g.ScaleTransform(contentScale, contentScale);
+            g.TranslateTransform(-Width / 2f, -Height / 2f);
+        }
         if (!string.IsNullOrEmpty(Icon))
         {
             using var iconFont = Theme.F(11.5f, FontStyle.Regular, "Segoe UI Symbol");
@@ -162,11 +175,17 @@ internal sealed class RoundButton : Button
         {
             Theme.DrawText(g, Text, Font, fg, new RectangleF(8, 0, Math.Max(0, Width - 16), Height), StringAlignment.Center, StringAlignment.Center);
         }
+        g.Restore(contentState);
     }
 
     protected override void OnMouseEnter(EventArgs e)
     {
         _hover = true;
+        if (Kind == ButtonKind.Nav && _hoverAmount <= 0.01f)
+        {
+            _navBaseBounds = Bounds;
+            _navBaseValid = true;
+        }
         if (!_animTimer.Enabled) _animTimer.Start();
         base.OnMouseEnter(e);
     }
@@ -194,6 +213,19 @@ internal sealed class RoundButton : Button
     }
     protected override void OnEnabledChanged(EventArgs e) { Invalidate(); base.OnEnabledChanged(e); }
     protected override void OnTextChanged(EventArgs e) { AccessibleName = Text; Invalidate(); base.OnTextChanged(e); }
+
+    private void ApplyNavBounds()
+    {
+        if (Kind != ButtonKind.Nav || !_navBaseValid) return;
+        int dw = (int)Math.Round(8 * _hoverAmount);
+        int dh = (int)Math.Round(4 * _hoverAmount);
+        var target = new Rectangle(
+            _navBaseBounds.X - dw / 2,
+            _navBaseBounds.Y - dh / 2,
+            _navBaseBounds.Width + dw,
+            _navBaseBounds.Height + dh);
+        if (Bounds != target) Bounds = target;
+    }
 
     protected override void Dispose(bool disposing)
     {
@@ -237,6 +269,8 @@ internal sealed class WindowButton : Button
                  ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
         FlatStyle = FlatStyle.Flat;
         FlatAppearance.BorderSize = 0;
+        FlatAppearance.MouseOverBackColor = Color.Transparent;
+        FlatAppearance.MouseDownBackColor = Color.Transparent;
         UseVisualStyleBackColor = false;
         BackColor = Theme.Bg;
         Size = new Size(46, 44);
@@ -524,6 +558,7 @@ internal sealed class ProgressBarEx : Control
 {
     private double _value;
     private double _displayValue;
+    private bool _indeterminate;
     private readonly System.Windows.Forms.Timer _animTimer = new() { Interval = 16 };
 
     public double Value
@@ -532,6 +567,18 @@ internal sealed class ProgressBarEx : Control
         set
         {
             _value = Math.Clamp(value, 0, 1);
+            if (!_animTimer.Enabled) _animTimer.Start();
+            Invalidate();
+        }
+    }
+
+    public bool IsIndeterminate
+    {
+        get => _indeterminate;
+        set
+        {
+            if (_indeterminate == value) return;
+            _indeterminate = value;
             if (!_animTimer.Enabled) _animTimer.Start();
             Invalidate();
         }
@@ -546,6 +593,11 @@ internal sealed class ProgressBarEx : Control
         TabStop = false;
         _animTimer.Tick += (s, e) =>
         {
+            if (_indeterminate)
+            {
+                Invalidate();
+                return;
+            }
             double next = _displayValue + (_value - _displayValue) * 0.28;
             if (Math.Abs(_value - next) < 0.001) next = _value;
             bool changed = Math.Abs(next - _displayValue) > 0.00001;
@@ -562,6 +614,22 @@ internal sealed class ProgressBarEx : Control
         g.Clear(BackColor);
         var track = new RectangleF(0, 0, Math.Max(1, Width), Height);
         Theme.FillRound(g, track, Height / 2f, Theme.Surface3);
+        if (_indeterminate)
+        {
+            float segment = Math.Max(Height * 3f, Width * 0.24f);
+            float travel = Width + segment;
+            float x = ((Environment.TickCount64 % 1500) / 1500f) * travel - segment;
+            var fillRect = new RectangleF(x, 0, segment, Height);
+            float left = Math.Max(0, fillRect.Left);
+            float right = Math.Min(Width, fillRect.Right);
+            if (right > left)
+            {
+                using var path = Theme.RoundRect(new RectangleF(left, 0, right - left, Height), Height / 2f);
+                using var brush = new LinearGradientBrush(new RectangleF(0, 0, Width, Height), Theme.Accent, Color.FromArgb(96, 165, 250), 0f);
+                g.FillPath(brush, path);
+            }
+            return;
+        }
         if (_displayValue > 0.001)
         {
             float w = (float)(Width * _displayValue);

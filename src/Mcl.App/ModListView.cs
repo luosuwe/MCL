@@ -103,6 +103,14 @@ internal sealed class ModListView : Control
         Invalidate();
     }
 
+    public void SetInstalledProjects(IEnumerable<string> projectIds)
+    {
+        _installed.Clear();
+        foreach (string id in projectIds)
+            if (!string.IsNullOrWhiteSpace(id)) _installed.Add(id);
+        Invalidate();
+    }
+
     public bool IsInstalled(string projectId) => _installed.Contains(projectId);
 
     public void SetItems(IEnumerable<ModrinthSearchHit> hits, bool append)
