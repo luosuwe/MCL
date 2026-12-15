@@ -46,6 +46,7 @@ internal sealed class MainForm : Form
     private readonly LogHub _log;
     private readonly MinecraftService _mc;
     private readonly JavaRuntimeService _javaService;
+    private readonly MicrosoftAuthService _msAuth;
 
     private TableLayoutPanel _rootLayout = null!;
     private TableLayoutPanel _mainLayout = null!;
@@ -104,6 +105,7 @@ internal sealed class MainForm : Form
     private string _stageText = "";
     private CancellationTokenSource? _cts;
     private Process? _gameProcess;
+    private MicrosoftAccount? _msAccount;
     private Rectangle _restoreBounds;
     private bool _gripResizing;
     private Point _gripStartMouse;
@@ -116,6 +118,7 @@ internal sealed class MainForm : Form
         _log = new LogHub();
         _mc = new MinecraftService(_log);
         _javaService = new JavaRuntimeService(_log);
+        _msAuth = new MicrosoftAuthService(_log);
 
         AutoScaleMode = AutoScaleMode.Dpi;
         AutoScaleDimensions = new SizeF(96F, 96F);
@@ -136,6 +139,8 @@ internal sealed class MainForm : Form
 
         _log.LineWritten += OnLogLine;
         _launchPage.Bind(_config.Username, _config.MemoryMB);
+        _msAccount = MicrosoftAccountStore.Load();
+        if (_msAccount != null) _launchPage.SetAccount(_msAccount.Name);
         _downloadPage.SetLanguage(_config.LanguageCode);
         UpdateConfigUi();
         RefreshInstalled(_config.LastVersion);
@@ -494,6 +499,8 @@ internal sealed class MainForm : Form
         };
         _launchPage.VersionSelectionChanged += id => SelectVersionAndSync(id);
         _launchPage.UsernameChanged += () => UpdateSidebar();
+        _launchPage.MicrosoftLoginRequested += () => _ = MicrosoftLoginAsync();
+        _launchPage.LogoutRequested += LogoutMicrosoft;
 
         _downloadPage.InstallRequested += entry => _ = InstallVersionAsync(entry);
         _downloadPage.RefreshRequested += () => _ = LoadManifestAsync(force: true);
@@ -556,6 +563,8 @@ internal sealed class MainForm : Form
         if (string.IsNullOrEmpty(name)) name = "Player";
         _accountName.Text = name;
         _avatar.Initial = name;
+        _accountMode.Text = _launchPage.IsOnline ? "微软正版 · 在线联机" : "离线模式";
+        _accountMode.ForeColor = _launchPage.IsOnline ? Theme.AccentHover : Theme.Muted;
         _accountVersion.Text = _selectedVersionId == null ? "未选择版本" : "Minecraft " + _selectedVersionId;
     }
 
@@ -576,8 +585,8 @@ internal sealed class MainForm : Form
             sel = _installed.Count > 0 ? _installed[0].Id : null;
         _selectedVersionId = sel;
         _config.LastVersion = sel ?? "";
-        string? name = _launchPage.Username;
-        _config.Username = string.IsNullOrWhiteSpace(name) ? _config.Username : name;
+        string offlineName = _launchPage.OfflineUsername;
+        _config.Username = string.IsNullOrWhiteSpace(offlineName) ? _config.Username : offlineName;
         _config.MemoryMB = _launchPage.MemoryMB;
         AppPaths.SaveConfig(_config);
 
@@ -809,8 +818,9 @@ internal sealed class MainForm : Form
             }
         }
 
-        string username = _launchPage.Username;
-        if (username.Length < 1 || username.Length > 16 || username.Any(char.IsWhiteSpace))
+        bool online = _msAccount != null;
+        string username = online ? _msAccount!.Name : _launchPage.Username;
+        if (!online && (username.Length < 1 || username.Length > 16 || username.Any(char.IsWhiteSpace)))
         {
             MessageBox.Show(this, "玩家名称需为 1–16 个字符，且不能包含空格。", "MCL",
                 MessageBoxButtons.OK, MessageBoxIcon.Warning);
@@ -819,7 +829,7 @@ internal sealed class MainForm : Form
             return;
         }
 
-        _config.Username = username;
+        if (!online) _config.Username = _launchPage.OfflineUsername;
         _config.MemoryMB = _launchPage.MemoryMB;
         _config.LastVersion = id;
         AppPaths.SaveConfig(_config);
@@ -829,7 +839,7 @@ internal sealed class MainForm : Form
         SetBusy(true);
         SetStage("校对游戏文件…");
         ResetProgress();
-        _log.Write($"准备启动 Minecraft {id}（玩家 {username}，内存 {_config.MemoryMB} MB）…");
+        _log.Write($"准备启动 Minecraft {id}（{(online ? "微软正版" : "离线")}账号 {username}，内存 {_config.MemoryMB} MB）…");
         try
         {
             IProgress<DownloadProgress> progress = new Progress<DownloadProgress>(OnDownloadProgress);
@@ -864,9 +874,46 @@ internal sealed class MainForm : Form
                     $"Minecraft {id} 需要 Java {details.JavaMajor} 或更高版本，当前 Java 为 {java.MajorVersion}。请在设置中改回自动使用官方 Java，或选择更高版本的 Java。");
 
             ct.ThrowIfCancellationRequested();
+            LaunchAccount launchAccount;
+            if (_msAccount != null)
+            {
+                ResetProgress();
+                SetStage("检查微软账号登录…");
+                _msAccount = await _msAuth.EnsureFreshAsync(_msAccount, ct);
+                if (!MicrosoftAccountStore.Save(_msAccount))
+                    _log.Write("账号登录状态保存失败；本次仍可正常联机，下次启动需要重新登录。", "WARN");
+                launchAccount = new LaunchAccount
+                {
+                    Username = _msAccount.Name,
+                    Uuid = _msAccount.Uuid,
+                    AccessToken = _msAccount.AccessToken,
+                    UserType = _msAccount.UserType,
+                    Xuid = _msAccount.Xuid,
+                    ClientId = _msAccount.ClientId,
+                    UserProperties = "{}",
+                    Online = true
+                };
+                username = _msAccount.Name;
+                _log.Write($"微软正版账号验证通过：{username}（可进入正版服务器与 Realms）。");
+            }
+            else
+            {
+                launchAccount = new LaunchAccount
+                {
+                    Username = username,
+                    Uuid = LaunchBuilder.OfflineUuid(username),
+                    AccessToken = "0",
+                    UserType = "legacy",
+                    Xuid = "0",
+                    ClientId = "0",
+                    UserProperties = "{}",
+                    Online = false
+                };
+                _log.Write("当前为离线账号：只能单人游戏或进入离线模式服务器。");
+            }
             SetStage("正在启动游戏…");
             var plan = LaunchBuilder.Build(details, _config.GameDirectory, installed.Directory, installed.JarPath,
-                java.JavaExecutable, "1.0.1", username, _config.MemoryMB);
+                java.JavaExecutable, "1.0.2", launchAccount, _config.MemoryMB);
             _log.Write($"使用 Java：{java.VersionName}（{java.JavaExecutable}）");
             if (details.JavaMajor > 0 && java.MajorVersion > details.JavaMajor)
                 _log.Write($"Java {java.MajorVersion} 高于版本声明的 Java {details.JavaMajor}；如遇到兼容问题，请在设置中改用自动官方运行时。", "WARN");
@@ -946,6 +993,40 @@ internal sealed class MainForm : Form
             _idleStatus = exitCode == 0 ? "游戏已退出" : $"游戏异常退出（代码 {exitCode}），详情见日志";
             UpdateIdleFooter();
         }
+    }
+
+    private async Task MicrosoftLoginAsync()
+    {
+        if (_busy || _gameRunning) return;
+        using var dialog = new MicrosoftLoginForm(_msAuth);
+        if (dialog.ShowDialog(this) != DialogResult.OK || dialog.Account == null) return;
+
+        _msAccount = dialog.Account;
+        bool saved = MicrosoftAccountStore.Save(_msAccount);
+        _launchPage.SetAccount(_msAccount.Name);
+        UpdateSidebar();
+        _log.Write($"已登录微软正版账号：{_msAccount.Name}（UUID {_msAccount.Uuid}）。");
+        if (!saved)
+        {
+            _log.Write("账号登录状态文件保存失败；本次可先联机，下次启动需要重新登录。", "WARN");
+            MessageBox.Show(this, "登录成功，但账号状态保存失败；本次可先联机，下次启动需要重新登录。", "MCL",
+                MessageBoxButtons.OK, MessageBoxIcon.Warning);
+        }
+        await Task.CompletedTask;
+    }
+
+    private void LogoutMicrosoft()
+    {
+        if (_msAccount == null || _busy || _gameRunning) return;
+        var result = MessageBox.Show(this,
+            "退出微软正版账号后将回到离线模式，只能玩单人游戏或进入离线服务器，无法进入正版服务器与 Realms。\r\n\r\n确定退出吗？",
+            "退出微软账号", MessageBoxButtons.YesNo, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2);
+        if (result != DialogResult.Yes) return;
+        _msAccount = null;
+        MicrosoftAccountStore.Clear();
+        _launchPage.SetAccount(null);
+        UpdateSidebar();
+        _log.Write("已退出微软账号，当前为离线模式。");
     }
 
     private async Task ActivateGameWindowAsync(Process proc)
@@ -1128,7 +1209,7 @@ internal sealed class MainForm : Form
             }
             try { _cts?.Cancel(); } catch { }
         }
-        string name = _launchPage.Username;
+        string name = _launchPage.OfflineUsername;
         if (name.Length is >= 1 and <= 16) _config.Username = name;
         _config.MemoryMB = _launchPage.MemoryMB;
         _config.Normalize();

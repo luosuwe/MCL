@@ -181,6 +181,10 @@ internal sealed class LaunchPage : UserControl
     }
 
     private readonly RoundedTextBox _nameBox;
+    private readonly Label _nameHint;
+    private readonly Label _accountLabel;
+    private readonly RoundButton _msLoginButton;
+    private readonly RoundButton _logoutButton;
     private readonly ModernSlider _memorySlider;
     private readonly Label _memoryValue;
     private readonly Label _memoryHint;
@@ -201,6 +205,8 @@ internal sealed class LaunchPage : UserControl
     private bool _running;
     private string? _runningId;
     private string _gameDir = "";
+    private string _offlineUsername = "Player";
+    private string? _onlineName;
 
     public event Action? StartRequested;
     public event Action? DownloadRequested;
@@ -208,8 +214,12 @@ internal sealed class LaunchPage : UserControl
     public event Action? RefreshRequested;
     public event Action<string?>? VersionSelectionChanged;
     public event Action? UsernameChanged;
+    public event Action? MicrosoftLoginRequested;
+    public event Action? LogoutRequested;
 
-    public string Username => _nameBox.Text.Trim();
+    public string Username => IsOnline ? _onlineName! : _nameBox.Text.Trim();
+    public string OfflineUsername => _offlineUsername;
+    public bool IsOnline => !string.IsNullOrEmpty(_onlineName);
     public int MemoryMB => _memorySlider.Value;
     public string? SelectedVersionId => _selectedId;
 
@@ -311,9 +321,16 @@ internal sealed class LaunchPage : UserControl
             MaxLength = 16,
             Margin = new Padding(0)
         };
-        _nameBox.TextChanged += (s, e) => UsernameChanged?.Invoke();
+        _nameBox.TextChanged += (s, e) =>
+        {
+            if (!IsOnline) _offlineUsername = _nameBox.Text.Trim();
+            UpdateAccountUi();
+            UsernameChanged?.Invoke();
+        };
         left.Controls.Add(_nameBox, 0, 6);
-        left.Controls.Add(UiKit.Label("1–16 个字符，不能包含空格；启动时生成对应的离线 UUID。", Theme.F(8.5f), Theme.Faint, Theme.Surface), 0, 7);
+        _nameHint = UiKit.Label("1–16 个字符，不能包含空格；启动时生成对应的离线 UUID。",
+            Theme.F(8.5f), Theme.Faint, Theme.Surface);
+        left.Controls.Add(_nameHint, 0, 7);
 
         var memoryHeader = new TableLayoutPanel
         {
@@ -351,6 +368,54 @@ internal sealed class LaunchPage : UserControl
         left.Controls.Add(_memorySlider, 0, 10);
         _memoryHint = UiKit.Label("", Theme.F(8.5f), Theme.Faint, Theme.Surface);
         left.Controls.Add(_memoryHint, 0, 11);
+
+        var accountPanel = new TableLayoutPanel
+        {
+            Dock = DockStyle.Fill,
+            BackColor = Theme.Surface,
+            ColumnCount = 1,
+            RowCount = 2,
+            Margin = new Padding(0, 12, 0, 0),
+            Padding = new Padding(0)
+        };
+        accountPanel.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        accountPanel.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        accountPanel.RowStyles.Add(new RowStyle(SizeType.Absolute, 44));
+        _accountLabel = UiKit.Label("账号：离线模式", Theme.F(9f), Theme.Muted, Theme.Surface, maxWidth: true);
+        accountPanel.Controls.Add(_accountLabel, 0, 0);
+        var accountButtons = new FlowLayoutPanel
+        {
+            Dock = DockStyle.Fill,
+            BackColor = Theme.Surface,
+            FlowDirection = FlowDirection.LeftToRight,
+            WrapContents = false,
+            Margin = new Padding(0, 4, 0, 0)
+        };
+        _msLoginButton = new RoundButton
+        {
+            Kind = ButtonKind.Secondary,
+            Text = "微软登录（正版联机）",
+            Size = new Size(188, 36),
+            BackColor = Theme.Surface,
+            Font = Theme.F(9f, FontStyle.Bold),
+            Margin = new Padding(0, 0, 8, 0)
+        };
+        _logoutButton = new RoundButton
+        {
+            Kind = ButtonKind.Ghost,
+            Text = "退出正版账号",
+            Size = new Size(116, 36),
+            BackColor = Theme.Surface,
+            Font = Theme.F(9f),
+            Margin = new Padding(0),
+            Visible = false
+        };
+        _msLoginButton.Click += (s, e) => MicrosoftLoginRequested?.Invoke();
+        _logoutButton.Click += (s, e) => LogoutRequested?.Invoke();
+        accountButtons.Controls.Add(_msLoginButton);
+        accountButtons.Controls.Add(_logoutButton);
+        accountPanel.Controls.Add(accountButtons, 0, 1);
+        left.Controls.Add(accountPanel, 0, 12);
 
         // Right: runtime info
         var right = new TableLayoutPanel
@@ -426,10 +491,37 @@ internal sealed class LaunchPage : UserControl
 
     public void Bind(string username, int memoryMB)
     {
-        _nameBox.Text = username;
+        _offlineUsername = username;
+        if (!IsOnline) _nameBox.Text = username;
         _memorySlider.Maximum = AppConfig.MaxMemoryMB();
         _memorySlider.Value = Math.Clamp(memoryMB, _memorySlider.Minimum, _memorySlider.Maximum);
         UpdateMemoryLabel();
+        UpdateAccountUi();
+    }
+
+    public void SetAccount(string? microsoftName)
+    {
+        _onlineName = string.IsNullOrWhiteSpace(microsoftName) ? null : microsoftName.Trim();
+        _nameBox.Text = IsOnline ? _onlineName! : _offlineUsername;
+        UpdateAccountUi();
+        UsernameChanged?.Invoke();
+    }
+
+    private void UpdateAccountUi()
+    {
+        bool online = IsOnline;
+        _nameBox.ReadOnly = online;
+        _nameBox.Enabled = !_busy && !online;
+        _nameHint.Text = online
+            ? "已登录微软正版账号；启动时使用正版档案名称与联机会话。"
+            : "1–16 个字符，不能包含空格；启动时生成对应的离线 UUID。";
+        _accountLabel.Text = online
+            ? $"正版账号：{_onlineName} · 可进入正版服务器"
+            : $"离线账号：{_offlineUsername} · 只能单人游戏 / 离线服务器";
+        _msLoginButton.Text = online ? "切换微软账号" : "微软登录（正版联机）";
+        _logoutButton.Visible = online;
+        _msLoginButton.Enabled = !_busy && !_running;
+        _logoutButton.Enabled = !_busy && !_running;
     }
 
     private void UpdateMemoryLabel()
@@ -505,10 +597,10 @@ internal sealed class LaunchPage : UserControl
     public void SetBusy(bool busy)
     {
         _busy = busy;
-        _nameBox.Enabled = !busy;
         _memorySlider.Enabled = !busy;
         _versionCombo.Enabled = !busy && _installed.Count > 0;
         _refreshButton.Enabled = !busy;
+        UpdateAccountUi();
         UpdateHero();
         UpdateStatusLabel();
     }
@@ -517,6 +609,7 @@ internal sealed class LaunchPage : UserControl
     {
         _running = running;
         _runningId = versionId;
+        UpdateAccountUi();
         UpdateHero();
         UpdateStatusLabel();
     }

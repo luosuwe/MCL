@@ -3,5 +3,6 @@
 **/bin/
 **/obj/
 dist/
+dist-*/
 release/
 *.user

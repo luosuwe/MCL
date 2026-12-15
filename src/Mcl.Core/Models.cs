@@ -140,3 +140,16 @@ public sealed class LaunchPlan
     public string JavaExecutable { get; set; } = "";
     public string ArgumentDisplay { get; set; } = "";
 }
+
+/// <summary>Identity used for one launch: either an offline name or a Microsoft session.</summary>
+public sealed class LaunchAccount
+{
+    public string Username { get; set; } = "";
+    public string Uuid { get; set; } = "";
+    public string AccessToken { get; set; } = "0";
+    public string UserType { get; set; } = "legacy";
+    public string Xuid { get; set; } = "0";
+    public string ClientId { get; set; } = "0";
+    public string UserProperties { get; set; } = "{}";
+    public bool Online { get; set; }
+}

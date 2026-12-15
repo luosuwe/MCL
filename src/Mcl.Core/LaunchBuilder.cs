@@ -12,6 +12,24 @@ public static class LaunchBuilder
     public static LaunchPlan Build(VersionDetails v, string gameDir, string versionDir, string jarPath,
         string javaExecutable, string launcherVersion, string username, int memoryMB)
     {
+        return Build(v, gameDir, versionDir, jarPath, javaExecutable, launcherVersion,
+            new LaunchAccount
+            {
+                Username = username,
+                Uuid = OfflineUuid(username),
+                AccessToken = "0",
+                UserType = "legacy",
+                Xuid = "0",
+                ClientId = "0",
+                UserProperties = "{}",
+                Online = false
+            }, memoryMB);
+    }
+
+    public static LaunchPlan Build(VersionDetails v, string gameDir, string versionDir, string jarPath,
+        string javaExecutable, string launcherVersion, LaunchAccount account, int memoryMB)
+    {
+        string username = account.Username;
         gameDir = Path.GetFullPath(gameDir);
         versionDir = Path.GetFullPath(versionDir);
         if (!File.Exists(jarPath))
@@ -78,8 +96,14 @@ public static class LaunchBuilder
             }
         }
 
-        string offlineUuid = OfflineUuid(username);
-        const string accessToken = "0";
+        string uuid = account.Uuid;
+        if (string.IsNullOrWhiteSpace(uuid))
+            uuid = account.Online ? "" : OfflineUuid(username);
+        string accessToken = string.IsNullOrWhiteSpace(account.AccessToken) ? "0" : account.AccessToken;
+        string userType = string.IsNullOrWhiteSpace(account.UserType) ? (account.Online ? "msa" : "legacy") : account.UserType;
+        string xuid = string.IsNullOrWhiteSpace(account.Xuid) ? "0" : account.Xuid;
+        string clientId = string.IsNullOrWhiteSpace(account.ClientId) ? "0" : account.ClientId;
+        string userProperties = string.IsNullOrWhiteSpace(account.UserProperties) ? "{}" : account.UserProperties;
         var placeholders = new Dictionary<string, string>(StringComparer.Ordinal)
         {
             ["auth_player_name"] = username,
@@ -88,15 +112,15 @@ public static class LaunchBuilder
             ["assets_root"] = assetsRoot,
             ["game_assets"] = gameAssets,
             ["assets_index_name"] = assetIndexName,
-            ["auth_uuid"] = offlineUuid,
+            ["auth_uuid"] = uuid,
             ["auth_access_token"] = accessToken,
-            ["auth_session"] = $"token:{accessToken}:{offlineUuid}",
+            ["auth_session"] = $"token:{accessToken}:{uuid}",
             ["profile_name"] = username,
-            ["clientid"] = "0",
-            ["auth_xuid"] = "0",
-            ["user_type"] = "legacy",
+            ["clientid"] = clientId,
+            ["auth_xuid"] = xuid,
+            ["user_type"] = userType,
             ["version_type"] = v.Type,
-            ["user_properties"] = "{}",
+            ["user_properties"] = userProperties,
             ["natives_directory"] = nativesDir,
             ["launcher_name"] = "MCL",
             ["launcher_version"] = launcherVersion,
@@ -178,8 +202,31 @@ public static class LaunchBuilder
             Arguments = args,
             VersionId = v.Id,
             JavaExecutable = javaExecutable,
-            ArgumentDisplay = string.Join(" ", args.Select(QuoteForDisplay))
+            ArgumentDisplay = BuildSafeArgumentDisplay(args)
         };
+    }
+
+    private static string BuildSafeArgumentDisplay(List<string> args)
+    {
+        var parts = new List<string>(args.Count);
+        for (int i = 0; i < args.Count; i++)
+        {
+            string arg = args[i];
+            if (arg == "--accessToken" && i + 1 < args.Count)
+            {
+                parts.Add("--accessToken");
+                parts.Add("<hidden>");
+                i++;
+                continue;
+            }
+            if (arg.StartsWith("--accessToken=", StringComparison.Ordinal))
+            {
+                parts.Add("--accessToken=<hidden>");
+                continue;
+            }
+            parts.Add(QuoteForDisplay(arg));
+        }
+        return string.Join(" ", parts);
     }
 
     /// <summary>
