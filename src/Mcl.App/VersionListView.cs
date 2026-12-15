@@ -272,6 +272,7 @@ internal sealed class VersionListView : Control
             "snapshot" => "快照",
             "old_beta" => "旧 Beta",
             "old_alpha" => "旧 Alpha",
+            "fabric" => "Fabric",
             _ => type
         };
     }

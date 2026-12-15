@@ -47,6 +47,9 @@ internal sealed class RoundButton : Button
 {
     private bool _hover;
     private bool _down;
+    private readonly System.Windows.Forms.Timer _animTimer = new() { Interval = 15 };
+    private float _hoverAmount;
+    private float _downAmount;
     private ButtonKind _kind = ButtonKind.Primary;
     private bool _selected;
     private string _icon = "";
@@ -85,6 +88,19 @@ internal sealed class RoundButton : Button
         Cursor = Cursors.Hand;
         UseMnemonic = false;
         TabStop = true;
+        _animTimer.Tick += (s, e) =>
+        {
+            float hover = MoveTowards(_hoverAmount, _hover ? 1f : 0f, 0.18f);
+            float down = MoveTowards(_downAmount, _down ? 1f : 0f, 0.26f);
+            if (Math.Abs(hover - _hoverAmount) < 0.0001f && Math.Abs(down - _downAmount) < 0.0001f)
+            {
+                _animTimer.Stop();
+                return;
+            }
+            _hoverAmount = hover;
+            _downAmount = down;
+            Invalidate();
+        };
     }
 
     protected override void OnPaint(PaintEventArgs e)
@@ -99,26 +115,26 @@ internal sealed class RoundButton : Button
         switch (Kind)
         {
             case ButtonKind.Primary:
-                bg = !Enabled ? Theme.Surface3 : _down ? Theme.AccentPressed : _hover ? Theme.AccentHover : Theme.Accent;
+                bg = !Enabled ? Theme.Surface3 : Blend(Blend(Theme.Accent, Theme.AccentHover, _hoverAmount), Theme.AccentPressed, _downAmount);
                 fg = Enabled ? Color.White : Theme.Faint;
                 break;
             case ButtonKind.Secondary:
-                bg = !Enabled ? Theme.Surface2 : _down ? Theme.Surface3 : _hover ? Color.FromArgb(33, 52, 84) : Theme.Surface2;
+                bg = !Enabled ? Theme.Surface2 : Blend(Blend(Theme.Surface2, Color.FromArgb(33, 52, 84), _hoverAmount), Theme.Surface3, _downAmount);
                 fg = Enabled ? Theme.Text : Theme.Faint;
                 border = Theme.BorderLight;
                 break;
             case ButtonKind.Danger:
-                bg = !Enabled ? Theme.Surface2 : _down ? Color.FromArgb(94, 37, 46) : _hover ? Color.FromArgb(76, 31, 40) : Color.FromArgb(55, 24, 31);
+                bg = !Enabled ? Theme.Surface2 : Blend(Blend(Color.FromArgb(55, 24, 31), Color.FromArgb(76, 31, 40), _hoverAmount), Color.FromArgb(94, 37, 46), _downAmount);
                 fg = Enabled ? Color.FromArgb(252, 165, 165) : Theme.Faint;
                 border = Color.FromArgb(92, 43, 53);
                 break;
             case ButtonKind.Nav:
-                bg = _selected ? Theme.Accent : _down ? Theme.Surface3 : _hover ? Theme.Surface2 : Color.Transparent;
-                fg = _selected ? Color.White : _hover ? Theme.Text : Theme.Muted;
+                bg = _selected ? Theme.Accent : Blend(Blend(Color.Transparent, Theme.Surface2, _hoverAmount), Theme.Surface3, _downAmount);
+                fg = _selected ? Color.White : Blend(Theme.Muted, Theme.Text, Math.Max(_hoverAmount, _downAmount));
                 break;
             default: // Ghost
-                bg = !Enabled ? Color.Transparent : _down ? Theme.Surface3 : _hover ? Theme.Surface2 : Color.Transparent;
-                fg = !Enabled ? Theme.Faint : _hover ? Theme.Text : Theme.Muted;
+                bg = !Enabled ? Color.Transparent : Blend(Blend(Color.Transparent, Theme.Surface2, _hoverAmount), Theme.Surface3, _downAmount);
+                fg = !Enabled ? Theme.Faint : Blend(Theme.Muted, Theme.Text, Math.Max(_hoverAmount, _downAmount));
                 break;
         }
 
@@ -148,12 +164,58 @@ internal sealed class RoundButton : Button
         }
     }
 
-    protected override void OnMouseEnter(EventArgs e) { _hover = true; Invalidate(); base.OnMouseEnter(e); }
-    protected override void OnMouseLeave(EventArgs e) { _hover = false; _down = false; Invalidate(); base.OnMouseLeave(e); }
-    protected override void OnMouseDown(MouseEventArgs mevent) { if (mevent.Button == MouseButtons.Left) { _down = true; Invalidate(); } base.OnMouseDown(mevent); }
-    protected override void OnMouseUp(MouseEventArgs mevent) { _down = false; Invalidate(); base.OnMouseUp(mevent); }
+    protected override void OnMouseEnter(EventArgs e)
+    {
+        _hover = true;
+        if (!_animTimer.Enabled) _animTimer.Start();
+        base.OnMouseEnter(e);
+    }
+    protected override void OnMouseLeave(EventArgs e)
+    {
+        _hover = false;
+        _down = false;
+        if (!_animTimer.Enabled) _animTimer.Start();
+        base.OnMouseLeave(e);
+    }
+    protected override void OnMouseDown(MouseEventArgs mevent)
+    {
+        if (mevent.Button == MouseButtons.Left)
+        {
+            _down = true;
+            if (!_animTimer.Enabled) _animTimer.Start();
+        }
+        base.OnMouseDown(mevent);
+    }
+    protected override void OnMouseUp(MouseEventArgs mevent)
+    {
+        _down = false;
+        if (!_animTimer.Enabled) _animTimer.Start();
+        base.OnMouseUp(mevent);
+    }
     protected override void OnEnabledChanged(EventArgs e) { Invalidate(); base.OnEnabledChanged(e); }
     protected override void OnTextChanged(EventArgs e) { AccessibleName = Text; Invalidate(); base.OnTextChanged(e); }
+
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing) _animTimer.Dispose();
+        base.Dispose(disposing);
+    }
+
+    private static float MoveTowards(float current, float target, float maxDelta)
+    {
+        if (Math.Abs(target - current) <= maxDelta) return target;
+        return current + Math.Sign(target - current) * maxDelta;
+    }
+
+    private static Color Blend(Color from, Color to, float amount)
+    {
+        amount = Math.Clamp(amount, 0f, 1f);
+        return Color.FromArgb(
+            (int)Math.Round(from.A + (to.A - from.A) * amount),
+            (int)Math.Round(from.R + (to.R - from.R) * amount),
+            (int)Math.Round(from.G + (to.G - from.G) * amount),
+            (int)Math.Round(from.B + (to.B - from.B) * amount));
+    }
 }
 
 internal enum WindowButtonKind { Minimize, Maximize, Restore, Close }
@@ -461,11 +523,18 @@ internal sealed class ModernSlider : Control
 internal sealed class ProgressBarEx : Control
 {
     private double _value;
+    private double _displayValue;
+    private readonly System.Windows.Forms.Timer _animTimer = new() { Interval = 16 };
 
     public double Value
     {
         get => _value;
-        set { _value = Math.Clamp(value, 0, 1); Invalidate(); }
+        set
+        {
+            _value = Math.Clamp(value, 0, 1);
+            if (!_animTimer.Enabled) _animTimer.Start();
+            Invalidate();
+        }
     }
 
     public ProgressBarEx()
@@ -475,6 +544,15 @@ internal sealed class ProgressBarEx : Control
         BackColor = Theme.Footer;
         Height = 8;
         TabStop = false;
+        _animTimer.Tick += (s, e) =>
+        {
+            double next = _displayValue + (_value - _displayValue) * 0.28;
+            if (Math.Abs(_value - next) < 0.001) next = _value;
+            bool changed = Math.Abs(next - _displayValue) > 0.00001;
+            _displayValue = next;
+            if (changed || Math.Abs(_displayValue - _value) > 0.00001) Invalidate();
+            if (Math.Abs(_displayValue - _value) < 0.001) _animTimer.Stop();
+        };
     }
 
     protected override void OnPaint(PaintEventArgs e)
@@ -484,14 +562,20 @@ internal sealed class ProgressBarEx : Control
         g.Clear(BackColor);
         var track = new RectangleF(0, 0, Math.Max(1, Width), Height);
         Theme.FillRound(g, track, Height / 2f, Theme.Surface3);
-        if (_value > 0.001)
+        if (_displayValue > 0.001)
         {
-            float w = (float)(Width * _value);
+            float w = (float)(Width * _displayValue);
             var fill = new RectangleF(0, 0, Math.Max(Height, w), Height);
             using var path = Theme.RoundRect(fill, Height / 2f);
             using var brush = new LinearGradientBrush(new RectangleF(0, 0, Width, Height), Theme.Accent, Color.FromArgb(96, 165, 250), 0f);
             g.FillPath(brush, path);
         }
+    }
+
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing) _animTimer.Dispose();
+        base.Dispose(disposing);
     }
 }
 

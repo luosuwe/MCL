@@ -154,6 +154,8 @@ public sealed class MinecraftService
 
                     string type = root.TryGetProperty("type", out var typeEl) && typeEl.ValueKind == JsonValueKind.String ? typeEl.GetString() ?? "release" : "release";
                     string releaseTime = root.TryGetProperty("releaseTime", out var relEl) && relEl.ValueKind == JsonValueKind.String ? relEl.GetString() ?? "" : "";
+                    string fabricGameVersion = root.TryGetProperty("mclFabricGameVersion", out var fg) && fg.ValueKind == JsonValueKind.String ? fg.GetString() ?? "" : "";
+                    string fabricLoader = root.TryGetProperty("mclFabricLoader", out var fl) && fl.ValueKind == JsonValueKind.String ? fl.GetString() ?? "" : "";
                     result.Add(new InstalledVersion
                     {
                         Id = id,
@@ -162,6 +164,8 @@ public sealed class MinecraftService
                         Directory = dir,
                         JsonPath = file,
                         JarPath = jarPath,
+                        GameVersion = string.IsNullOrEmpty(fabricGameVersion) ? id : fabricGameVersion,
+                        Loader = string.IsNullOrEmpty(fabricLoader) ? "vanilla" : fabricLoader,
                         InstalledAt = File.GetLastWriteTime(file)
                     });
                 }

@@ -49,6 +49,8 @@ internal sealed class MainForm : Form
     private readonly MicrosoftAuthService _msAuth;
     private readonly ExternalAuthService _externalAuth;
     private readonly AuthlibInjectorService _injector;
+    private readonly FabricService _fabricService;
+    private readonly ModrinthService _modrinth;
 
     private TableLayoutPanel _rootLayout = null!;
     private TableLayoutPanel _mainLayout = null!;
@@ -81,6 +83,7 @@ internal sealed class MainForm : Form
     {
         ["launch"] = "启动游戏",
         ["download"] = "下载游戏",
+        ["mods"] = "模组库",
         ["versions"] = "版本管理",
         ["settings"] = "设置",
         ["logs"] = "日志"
@@ -91,6 +94,7 @@ internal sealed class MainForm : Form
     private VersionsPage _versionsPage = null!;
     private SettingsPage _settingsPage = null!;
     private LogsPage _logsPage = null!;
+    private ModsPage _modsPage = null!;
     private readonly Dictionary<string, Control> _pages = new();
     private string _currentPage = "launch";
 
@@ -111,6 +115,12 @@ internal sealed class MainForm : Form
     private ExternalAccount? _extAccount;
     private Rectangle _restoreBounds;
     private bool _gripResizing;
+    private bool _modsInstallBusy;
+    private string _modsLoadedKey = "";
+    private CancellationTokenSource? _modsSearchCts;
+    private readonly System.Windows.Forms.Timer _pageAnimTimer = new() { Interval = 15 };
+    private Control? _animatingPage;
+    private long _pageAnimStart;
     private Point _gripStartMouse;
     private Size _gripStartSize;
 
@@ -124,6 +134,9 @@ internal sealed class MainForm : Form
         _msAuth = new MicrosoftAuthService(_log);
         _externalAuth = new ExternalAuthService(_log);
         _injector = new AuthlibInjectorService(_log);
+        _fabricService = new FabricService(_log);
+        _modrinth = new ModrinthService(_log);
+        _pageAnimTimer.Tick += (s, e) => StepPageAnimation();
 
         AutoScaleMode = AutoScaleMode.Dpi;
         AutoScaleDimensions = new SizeF(96F, 96F);
@@ -380,6 +393,7 @@ internal sealed class MainForm : Form
         {
             ("launch", "启动游戏", "▶"),
             ("download", "下载游戏", "↓"),
+            ("mods", "模组库", "◆"),
             ("versions", "版本管理", "▦"),
             ("settings", "设置", "⚙"),
             ("logs", "日志", "≡")
@@ -490,16 +504,30 @@ internal sealed class MainForm : Form
         _versionsPage = new VersionsPage();
         _settingsPage = new SettingsPage();
         _logsPage = new LogsPage();
+        _modsPage = new ModsPage();
         _pages["launch"] = _launchPage;
         _pages["download"] = _downloadPage;
+        _pages["mods"] = _modsPage;
         _pages["versions"] = _versionsPage;
         _pages["settings"] = _settingsPage;
         _pages["logs"] = _logsPage;
         foreach (var page in _pages.Values)
         {
             page.Visible = false;
+            page.Dock = DockStyle.None;
+            page.Bounds = _pageHost.ClientRectangle;
             _pageHost.Controls.Add(page);
         }
+        _pageHost.Resize += (s, e) =>
+        {
+            foreach (var page in _pages.Values)
+            {
+                if (page == _animatingPage)
+                    page.Bounds = new Rectangle(page.Left, 0, _pageHost.ClientSize.Width, _pageHost.ClientSize.Height);
+                else
+                    page.Bounds = new Rectangle(0, 0, _pageHost.ClientSize.Width, _pageHost.ClientSize.Height);
+            }
+        };
     }
 
     private void WireEvents()
@@ -526,6 +554,11 @@ internal sealed class MainForm : Form
             _config.LanguageCode = GameLanguages.Find(id).Id;
             AppPaths.SaveConfig(_config);
         };
+
+        _modsPage.SearchRequested += (query, offset, append) => _ = RunModSearchAsync(query, offset, append);
+        _modsPage.InstallRequested += hit => _ = InstallModAsync(hit);
+        _modsPage.InstallFabricRequested += () => _ = InstallFabricForSelectionAsync();
+        _modsPage.OpenModsFolderRequested += OpenModsFolder;
 
         _versionsPage.SelectionChanged += id =>
         {
@@ -588,6 +621,174 @@ internal sealed class MainForm : Form
         _accountVersion.Text = _selectedVersionId == null ? "未选择版本" : "Minecraft " + _selectedVersionId;
     }
 
+    private void UpdateModsTarget()
+    {
+        var installed = _installed.FirstOrDefault(v =>
+            string.Equals(v.Id, _selectedVersionId, StringComparison.OrdinalIgnoreCase));
+        bool isFabric = installed != null && string.Equals(installed.Loader, "fabric", StringComparison.OrdinalIgnoreCase);
+        string baseVersion = installed == null
+            ? ""
+            : string.IsNullOrWhiteSpace(installed.GameVersion) ? installed.Id : installed.GameVersion;
+        string oldKey = _modsPage.BaseVersion + "|" + (_modsPage.IsFabricTarget ? "fabric" : "vanilla") + "|" +
+                        (_modsPage.HasSelection ? "1" : "0");
+        string newKey = baseVersion + "|" + (isFabric ? "fabric" : "vanilla") + "|" + (installed != null ? "1" : "0");
+        if (!string.Equals(oldKey, newKey, StringComparison.OrdinalIgnoreCase))
+        {
+            CancelModsSearch();
+            _modsLoadedKey = "";
+        }
+        _modsPage.SetTarget(isFabric, baseVersion, isFabric ? installed!.Id : null, installed != null);
+    }
+
+    private async Task EnsureModsLoadedAsync(bool force = false)
+    {
+        if (!_modsPage.HasSelection || _modsInstallBusy) return;
+        string key = _modsPage.BaseVersion + "|" + (_modsPage.IsFabricTarget ? "fabric" : "vanilla");
+        if (!force && string.Equals(key, _modsLoadedKey, StringComparison.OrdinalIgnoreCase)) return;
+        _modsLoadedKey = key;
+        await RunModSearchAsync("", 0, false);
+    }
+
+    private void CancelModsSearch()
+    {
+        var cts = _modsSearchCts;
+        _modsSearchCts = null;
+        try { cts?.Cancel(); } catch { }
+        _modsPage.SetSearching(false, false);
+    }
+
+    private async Task RunModSearchAsync(string query, int offset, bool append)
+    {
+        if (!_modsPage.HasSelection) return;
+        string baseVersion = _modsPage.BaseVersion;
+        CancelModsSearch();
+        var cts = new CancellationTokenSource();
+        _modsSearchCts = cts;
+        _modsPage.SetSearching(true, append);
+        try
+        {
+            var result = await _modrinth.SearchAsync(query, baseVersion, "fabric", 12, offset, cts.Token);
+            if (!ReferenceEquals(cts, _modsSearchCts)) return;
+            _modsPage.SetResults(result, append);
+        }
+        catch (OperationCanceledException)
+        {
+            // A newer search or target change superseded this request.
+        }
+        catch (Exception ex)
+        {
+            if (ReferenceEquals(cts, _modsSearchCts))
+            {
+                _log.Write("搜索模组失败：" + ex.Message, "WARN");
+                _modsPage.SetError("搜索失败：" + ex.Message);
+            }
+        }
+        finally
+        {
+            if (ReferenceEquals(cts, _modsSearchCts)) _modsSearchCts = null;
+            cts.Dispose();
+        }
+    }
+
+    private async Task InstallModAsync(ModrinthSearchHit hit)
+    {
+        if (_busy || _gameRunning || _modsInstallBusy)
+        {
+            _modsPage.FinishInstall(hit.ProjectId, false, "当前有其他操作正在进行，请稍后再试。");
+            return;
+        }
+        _modsInstallBusy = true;
+        _modsPage.SetExternalBusy(true);
+        bool fabricCreated = false;
+        try
+        {
+            var target = _installed.FirstOrDefault(v =>
+                string.Equals(v.Id, _selectedVersionId, StringComparison.OrdinalIgnoreCase));
+            if (target == null) throw new InvalidOperationException("请先在启动页选择一个已安装的版本。");
+            if (!string.Equals(target.Loader, "fabric", StringComparison.OrdinalIgnoreCase))
+            {
+                string baseVersion = string.IsNullOrWhiteSpace(target.GameVersion) ? target.Id : target.GameVersion;
+                _modsPage.SetStatus($"正在为 Minecraft {baseVersion} 安装 Fabric…");
+                target = await _fabricService.EnsureFabricAsync(_config.GameDirectory, target, CancellationToken.None,
+                    stage => { _log.Write("Fabric：" + stage); _modsPage.SetStatus(stage); });
+                RefreshInstalled(target.Id);
+                fabricCreated = true;
+                target = _installed.FirstOrDefault(v =>
+                             string.Equals(v.Id, target.Id, StringComparison.OrdinalIgnoreCase)) ?? target;
+                _log.Write($"Fabric 实例已就绪：{target.Id}。");
+            }
+
+            string mcVersion = string.IsNullOrWhiteSpace(target.GameVersion) ? target.Id : target.GameVersion;
+            string modsDir = Path.Combine(_config.GameDirectory, "mods");
+            Directory.CreateDirectory(modsDir);
+            _modsPage.SetStatus($"正在解析并下载「{hit.Title}」及必需依赖…");
+            var files = await _modrinth.InstallProjectAsync(hit.ProjectId, mcVersion, "fabric", modsDir,
+                CancellationToken.None, message =>
+                {
+                    _log.Write(message);
+                    _modsPage.SetStatus(message);
+                });
+            string summary = $"已安装「{hit.Title}」：{files.Count} 个文件（含必需依赖）。重启 Fabric 版本后生效。";
+            _modsPage.SetExternalBusy(false);
+            _modsPage.FinishInstall(hit.ProjectId, true, summary);
+            _log.Write(summary);
+        }
+        catch (Exception ex)
+        {
+            _modsPage.SetExternalBusy(false);
+            _modsPage.FinishInstall(hit.ProjectId, false, "安装失败：" + ex.Message);
+            _log.Write($"安装模组 {hit.Title} 失败：{ex.Message}", "ERROR");
+            if (!IsDisposed)
+                MessageBox.Show(this, "安装模组失败：\r\n" + ex.Message, "模组库", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+        }
+        finally
+        {
+            _modsInstallBusy = false;
+            _modsPage.SetExternalBusy(false);
+            if (fabricCreated && _currentPage == "mods")
+                await EnsureModsLoadedAsync(force: true);
+        }
+    }
+
+    private async Task InstallFabricForSelectionAsync()
+    {
+        if (_busy || _gameRunning || _modsInstallBusy) return;
+        var target = _installed.FirstOrDefault(v =>
+            string.Equals(v.Id, _selectedVersionId, StringComparison.OrdinalIgnoreCase));
+        if (target == null || string.Equals(target.Loader, "fabric", StringComparison.OrdinalIgnoreCase)) return;
+        _modsInstallBusy = true;
+        _modsPage.SetExternalBusy(true);
+        try
+        {
+            string baseVersion = string.IsNullOrWhiteSpace(target.GameVersion) ? target.Id : target.GameVersion;
+            _modsPage.SetStatus($"正在为 Minecraft {baseVersion} 安装 Fabric…");
+            var fabric = await _fabricService.EnsureFabricAsync(_config.GameDirectory, target, CancellationToken.None,
+                stage => { _log.Write("Fabric：" + stage); _modsPage.SetStatus(stage); });
+            RefreshInstalled(fabric.Id);
+            _log.Write($"Fabric 实例已就绪：{fabric.Id}。");
+        }
+        catch (Exception ex)
+        {
+            _log.Write("安装 Fabric 失败：" + ex.Message, "ERROR");
+            _modsPage.SetStatus("安装 Fabric 失败：" + ex.Message);
+            if (!IsDisposed)
+                MessageBox.Show(this, "安装 Fabric 失败：\r\n" + ex.Message, "模组库", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+        }
+        finally
+        {
+            _modsInstallBusy = false;
+            _modsPage.SetExternalBusy(false);
+            if (_currentPage == "mods") await EnsureModsLoadedAsync(force: true);
+        }
+    }
+
+    private void OpenModsFolder()
+    {
+        string dir = Path.Combine(_config.GameDirectory, "mods");
+        try { Directory.CreateDirectory(dir); } catch { }
+        OpenFolder(dir);
+    }
+
     private void RefreshInstalled(string? preferId)
     {
         try
@@ -614,6 +815,8 @@ internal sealed class MainForm : Form
         _versionsPage.SetVersions(_installed, sel);
         _launchPage.SetInstalled(_installed, sel);
         UpdateSidebar();
+        UpdateModsTarget();
+        if (_currentPage == "mods") _ = EnsureModsLoadedAsync();
     }
 
     private void SelectVersionAndSync(string? id)
@@ -624,6 +827,8 @@ internal sealed class MainForm : Form
         _launchPage.SelectVersion(id);
         _versionsPage.SelectVersion(id);
         UpdateSidebar();
+        UpdateModsTarget();
+        if (_currentPage == "mods") _ = EnsureModsLoadedAsync();
         AppPaths.SaveConfig(_config);
     }
 
@@ -659,11 +864,51 @@ internal sealed class MainForm : Form
     private void ShowPage(string key)
     {
         if (!_pages.ContainsKey(key)) return;
+        var page = _pages[key];
+        bool alreadyVisible = string.Equals(_currentPage, key, StringComparison.Ordinal) && page.Visible;
         _currentPage = key;
         foreach (var kv in _pages) kv.Value.Visible = kv.Key == key;
         foreach (var kv in _navButtons) kv.Value.Selected = kv.Key == key;
         _titleBarPage.Text = _pageTitles.GetValueOrDefault(key, "");
         if (key == "logs") _logsPage.ScrollToEnd();
+        if (!alreadyVisible)
+        {
+            page.Bounds = new Rectangle(18, 0, _pageHost.ClientSize.Width, _pageHost.ClientSize.Height);
+            _animatingPage = page;
+            _pageAnimStart = Environment.TickCount64;
+            _pageAnimTimer.Stop();
+            _pageAnimTimer.Start();
+        }
+        else
+        {
+            page.Bounds = _pageHost.ClientRectangle;
+        }
+        page.Visible = true;
+        page.BringToFront();
+        if (key == "mods") _ = EnsureModsLoadedAsync();
+    }
+
+    private void StepPageAnimation()
+    {
+        var page = _animatingPage;
+        if (page == null || page.IsDisposed)
+        {
+            _pageAnimTimer.Stop();
+            _animatingPage = null;
+            return;
+        }
+        double t = Math.Clamp((Environment.TickCount64 - _pageAnimStart) / 190.0, 0, 1);
+        double eased = 1 - Math.Pow(1 - t, 3);
+        page.Left = (int)Math.Round(18 * (1 - eased));
+        page.Top = 0;
+        page.Width = _pageHost.ClientSize.Width;
+        page.Height = _pageHost.ClientSize.Height;
+        if (t >= 1)
+        {
+            page.Left = 0;
+            _animatingPage = null;
+            _pageAnimTimer.Stop();
+        }
     }
 
     private void SetBusy(bool busy)
@@ -690,6 +935,7 @@ internal sealed class MainForm : Form
         _footerRow.Height = busy ? 76 : 36;
         _launchPage.SetBusy(busy);
         _downloadPage.SetBusy(busy);
+        _modsPage.SetExternalBusy(busy);
         _versionsPage.SetBusy(busy);
         _settingsPage.SetBusy(busy);
         LayoutFooter();
@@ -761,7 +1007,7 @@ internal sealed class MainForm : Form
 
     private async Task InstallVersionAsync(VersionEntry entry)
     {
-        if (_busy)
+        if (_busy || _modsInstallBusy)
         {
             _log.Write("已有任务正在进行，请等待任务结束或先取消。", "WARN");
             return;
@@ -814,7 +1060,7 @@ internal sealed class MainForm : Form
 
     private async Task StartGameAsync(string? id)
     {
-        if (_busy || _gameRunning)
+        if (_busy || _gameRunning || _modsInstallBusy)
         {
             if (_gameRunning) _log.Write("游戏已在运行中。", "WARN");
             return;
@@ -959,7 +1205,7 @@ internal sealed class MainForm : Form
             }
             SetStage("正在启动游戏…");
             var plan = LaunchBuilder.Build(details, _config.GameDirectory, installed.Directory, installed.JarPath,
-                java.JavaExecutable, "1.0.3", launchAccount, _config.MemoryMB);
+                java.JavaExecutable, "1.0.4", launchAccount, _config.MemoryMB);
             _log.Write($"使用 Java：{java.VersionName}（{java.JavaExecutable}）");
             if (details.JavaMajor > 0 && java.MajorVersion > details.JavaMajor)
                 _log.Write($"Java {java.MajorVersion} 高于版本声明的 Java {details.JavaMajor}；如遇到兼容问题，请在设置中改用自动官方运行时。", "WARN");
@@ -1043,7 +1289,7 @@ internal sealed class MainForm : Form
 
     private async Task MicrosoftLoginAsync()
     {
-        if (_busy || _gameRunning) return;
+        if (_busy || _gameRunning || _modsInstallBusy) return;
         using var dialog = new MicrosoftLoginForm(_msAuth);
         if (dialog.ShowDialog(this) != DialogResult.OK || dialog.Account == null) return;
 
@@ -1065,7 +1311,7 @@ internal sealed class MainForm : Form
 
     private async Task ExternalLoginAsync()
     {
-        if (_busy || _gameRunning) return;
+        if (_busy || _gameRunning || _modsInstallBusy) return;
         using var dialog = new ExternalLoginForm(_externalAuth, _extAccount?.AuthServer, _extAccount?.LoginName);
         if (dialog.ShowDialog(this) != DialogResult.OK || dialog.Account == null) return;
 
@@ -1087,7 +1333,7 @@ internal sealed class MainForm : Form
 
     private void LogoutAccount()
     {
-        if ((_msAccount == null && _extAccount == null) || _busy || _gameRunning) return;
+        if ((_msAccount == null && _extAccount == null) || _busy || _gameRunning || _modsInstallBusy) return;
         var result = MessageBox.Show(this,
             "退出当前在线账号后将回到离线模式，只能玩单人游戏或进入离线服务器，进不了正版服务器与 Realms。\r\n\r\n确定退出吗？",
             "退出登录", MessageBoxButtons.YesNo, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2);

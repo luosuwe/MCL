@@ -56,6 +56,8 @@ public sealed class InstalledVersion
     public string Directory { get; set; } = "";
     public string JsonPath { get; set; } = "";
     public string JarPath { get; set; } = "";
+    public string GameVersion { get; set; } = "";
+    public string Loader { get; set; } = "";
     public DateTime InstalledAt { get; set; }
 
     [JsonIgnore]
