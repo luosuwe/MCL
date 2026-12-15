@@ -31,9 +31,12 @@ MCL Minecraft 启动器
   点击「安装」。
 - 列表下滑到接近底部会自动加载更多模组；双击任意模组可打开详情窗口。
 - 当前目标是官方原版时，MCL 会自动创建 Fabric 实例，下载模组及必需依赖并写入
-  游戏目录下的 mods 文件夹。安装后选择该 Fabric 实例启动即可。
+  模组目录（默认是 游戏目录\mods）。安装后选择该 Fabric 实例启动即可。
 - 安装时底部会显示进度条和当前下载文件；安装完成的模组会显示「已安装」，并记录在
-  游戏目录的 mods\.mcl-installed.json 中。图标缓存在 游戏目录\.mcl\cache\modrinth-icons。
+  模组目录的 .mcl-installed.json 中。图标缓存在 游戏目录\.mcl\cache\modrinth-icons。
+- 模组库顶部会显示当前模组目录，可以点「更改模组目录」选择需要的位置；启动 Fabric 时
+  会通过 -Dfabric.modsFolder 使用这个目录。已安装的模组按钮为「卸载」，点击并确认后
+  会删除对应的模组文件。
 - 当前模组库仅支持 Fabric 模组；Forge、NeoForge、Quilt 和不兼容当前版本的模组
   不会自动加载。所有模组放在公共 mods 文件夹，切换不同游戏版本时注意兼容性。
 

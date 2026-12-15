@@ -10,7 +10,8 @@ namespace Mcl.Core;
 public static class LaunchBuilder
 {
     public static LaunchPlan Build(VersionDetails v, string gameDir, string versionDir, string jarPath,
-        string javaExecutable, string launcherVersion, string username, int memoryMB)
+        string javaExecutable, string launcherVersion, string username, int memoryMB,
+        string? fabricModsFolder = null)
     {
         return Build(v, gameDir, versionDir, jarPath, javaExecutable, launcherVersion,
             new LaunchAccount
@@ -23,11 +24,12 @@ public static class LaunchBuilder
                 ClientId = "0",
                 UserProperties = "{}",
                 Online = false
-            }, memoryMB);
+            }, memoryMB, fabricModsFolder);
     }
 
     public static LaunchPlan Build(VersionDetails v, string gameDir, string versionDir, string jarPath,
-        string javaExecutable, string launcherVersion, LaunchAccount account, int memoryMB)
+        string javaExecutable, string launcherVersion, LaunchAccount account, int memoryMB,
+        string? fabricModsFolder = null)
     {
         string username = account.Username;
         gameDir = Path.GetFullPath(gameDir);
@@ -168,6 +170,8 @@ public static class LaunchBuilder
             jvmArgs.Add(placeholders["classpath"]);
         }
         args.AddRange(jvmArgs);
+        if (!string.IsNullOrWhiteSpace(fabricModsFolder))
+            args.Add("-Dfabric.modsFolder=" + Path.GetFullPath(fabricModsFolder));
         args.Add(v.MainClass);
         if (NeedsVulkanImeFix(v.Id))
         {

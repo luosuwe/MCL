@@ -478,6 +478,7 @@ internal sealed class SettingsPage : UserControl
         return new AppConfig
         {
             GameDirectory = config.GameDirectory,
+            ModsDirectory = config.ModsDirectory,
             Username = config.Username,
             MemoryMB = config.MemoryMB,
             UseOfficialJava = config.UseOfficialJava,

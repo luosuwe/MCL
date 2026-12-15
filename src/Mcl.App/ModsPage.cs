@@ -7,6 +7,7 @@ internal sealed class ModsPage : UserControl
     private readonly RoundedTextBox _searchBox;
     private readonly RoundButton _searchButton;
     private readonly RoundButton _fabricButton;
+    private readonly RoundButton _changeDirectoryButton;
     private readonly RoundButton _openFolderButton;
     private readonly Label _targetLabel;
     private readonly Label _statusLabel;
@@ -14,6 +15,7 @@ internal sealed class ModsPage : UserControl
     private readonly ModListView _list;
 
     private string _baseVersion = "";
+    private string _modsDirectory = "";
     private string? _fabricVersion;
     private bool _isFabricTarget;
     private bool _hasSelection;
@@ -28,7 +30,9 @@ internal sealed class ModsPage : UserControl
     public event Action<string, int, bool>? SearchRequested;
     public event Action<ModrinthSearchHit>? InstallRequested;
     public event Action<ModrinthSearchHit>? DetailsRequested;
+    public event Action<ModrinthSearchHit>? UninstallRequested;
     public event Action? InstallFabricRequested;
+    public event Action? ChangeModsDirectoryRequested;
     public event Action? OpenModsFolderRequested;
 
     public string BaseVersion => _baseVersion;
@@ -54,7 +58,7 @@ internal sealed class ModsPage : UserControl
         root.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
         root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         root.RowStyles.Add(new RowStyle(SizeType.Absolute, 54));
-        root.RowStyles.Add(new RowStyle(SizeType.Absolute, 46));
+        root.RowStyles.Add(new RowStyle(SizeType.Absolute, 64));
         root.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
         root.RowStyles.Add(new RowStyle(SizeType.Absolute, 40));
         Controls.Add(root);
@@ -143,13 +147,28 @@ internal sealed class ModsPage : UserControl
             Font = Theme.F(9f),
             Margin = new Padding(0)
         };
+        _changeDirectoryButton = new RoundButton
+        {
+            Kind = ButtonKind.Ghost,
+            Text = "更改模组目录",
+            Size = new Size(118, 34),
+            BackColor = Theme.Bg,
+            Font = Theme.F(9f),
+            Margin = new Padding(0, 0, 8, 0)
+        };
         _fabricButton.Click += (s, e) =>
         {
             if (_installing || _externalBusy) return;
             InstallFabricRequested?.Invoke();
         };
         _openFolderButton.Click += (s, e) => OpenModsFolderRequested?.Invoke();
+        _changeDirectoryButton.Click += (s, e) =>
+        {
+            if (_searchBusy || _installing || _externalBusy) return;
+            ChangeModsDirectoryRequested?.Invoke();
+        };
         targetButtons.Controls.Add(_fabricButton);
+        targetButtons.Controls.Add(_changeDirectoryButton);
         targetButtons.Controls.Add(_openFolderButton);
         targetRow.Controls.Add(_targetLabel, 0, 0);
         targetRow.Controls.Add(targetButtons, 1, 0);
@@ -166,6 +185,11 @@ internal sealed class ModsPage : UserControl
             StartInstall(hit);
         };
         _list.DetailsRequested += hit => DetailsRequested?.Invoke(hit);
+        _list.UninstallRequested += hit =>
+        {
+            if (_searchBusy || _externalBusy || _installing || !_hasSelection) return;
+            UninstallRequested?.Invoke(hit);
+        };
         _list.LoadMoreRequested += (s, e) =>
         {
             if (_searchBusy || _installing || _externalBusy || !_hasMore || !_hasSelection) return;
@@ -220,28 +244,46 @@ internal sealed class ModsPage : UserControl
             _list.SetHasMore(false);
             _offset = 0;
             _hasMore = false;
-            _searchBusy = false;
-        }
+                _searchBusy = false;
+            }
+        RefreshTargetLabel();
         if (!hasSelection)
         {
-            _targetLabel.Text = "请先在启动页选择或安装一个版本。";
             _list.Clear();
             _list.SetEmptyText("尚未选择游戏版本。\n请到「启动游戏」或「下载游戏」选择一个 Mojang 官方原版版本。");
             _statusLabel.Text = "请先选择版本。";
         }
         else if (isFabric)
         {
-            _targetLabel.Text = $"模组目标：{fabricVersion}（Minecraft {baseVersion} · Fabric）";
             _list.SetEmptyText("输入关键词搜索，或直接查看热门 Fabric 模组。");
             if (changed) _statusLabel.Text = "下滑自动加载热门模组，双击模组查看详情。";
         }
         else
         {
-            _targetLabel.Text = $"当前版本：Minecraft {baseVersion}（官方原版）；安装模组时会自动创建 Fabric 实例。";
             _list.SetEmptyText("搜索并安装模组时，MCL 会自动为当前官方版本安装 Fabric。");
             if (changed) _statusLabel.Text = "搜索并安装模组时会自动创建 Fabric 实例。";
         }
         UpdateControls();
+    }
+
+    public void SetModsDirectory(string directory)
+    {
+        _modsDirectory = directory ?? "";
+        RefreshTargetLabel();
+    }
+
+    private void RefreshTargetLabel()
+    {
+        string target;
+        if (!_hasSelection)
+            target = "请先在启动页选择或安装一个版本。";
+        else if (_isFabricTarget)
+            target = $"模组目标：{_fabricVersion}（Minecraft {_baseVersion} · Fabric）";
+        else
+            target = $"当前版本：Minecraft {_baseVersion}（官方原版）；安装模组时会自动创建 Fabric 实例。";
+        _targetLabel.Text = string.IsNullOrWhiteSpace(_modsDirectory)
+            ? target
+            : target + "\n模组目录：" + _modsDirectory;
     }
 
     public void SetQuery(string query)
@@ -402,6 +444,7 @@ internal sealed class ModsPage : UserControl
         _searchBox.Enabled = canSearch;
         _fabricButton.Visible = _hasSelection && !_isFabricTarget;
         _fabricButton.Enabled = canSearch && !_isFabricTarget;
+        _changeDirectoryButton.Enabled = !_searchBusy && !_installing && !_externalBusy;
         _list.SetInstallEnabled(!_installing && !_externalBusy && _hasSelection && !_searchBusy);
     }
 }

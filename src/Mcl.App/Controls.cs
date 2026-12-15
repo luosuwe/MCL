@@ -34,6 +34,16 @@ internal class RoundedPanel : Panel
     }
 }
 
+internal sealed class BufferedPanel : Panel
+{
+    public BufferedPanel()
+    {
+        SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint |
+                 ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
+        DoubleBuffered = true;
+    }
+}
+
 internal enum ButtonKind
 {
     Primary,
@@ -53,8 +63,6 @@ internal sealed class RoundButton : Button
     private ButtonKind _kind = ButtonKind.Primary;
     private bool _selected;
     private string _icon = "";
-    private Rectangle _navBaseBounds;
-    private bool _navBaseValid;
 
     public ButtonKind Kind
     {
@@ -94,15 +102,17 @@ internal sealed class RoundButton : Button
         TabStop = true;
         _animTimer.Tick += (s, e) =>
         {
-            float hover = MoveTowards(_hoverAmount, _hover ? 1f : 0f, 0.18f);
-            float down = MoveTowards(_downAmount, _down ? 1f : 0f, 0.26f);
+            float hoverTarget = _hover ? 1f : 0f;
+            float downTarget = _down ? 1f : 0f;
+            float hover = _hoverAmount + (hoverTarget - _hoverAmount) * 0.22f;
+            float down = _downAmount + (downTarget - _downAmount) * 0.28f;
+            if (Math.Abs(hoverTarget - hover) < 0.004f) hover = hoverTarget;
+            if (Math.Abs(downTarget - down) < 0.004f) down = downTarget;
             bool changed = Math.Abs(hover - _hoverAmount) > 0.0001f || Math.Abs(down - _downAmount) > 0.0001f;
             _hoverAmount = hover;
             _downAmount = down;
-            if (Kind == ButtonKind.Nav) ApplyNavBounds();
-            if (changed || Kind == ButtonKind.Nav) Invalidate();
-            if (Math.Abs(hover - (_hover ? 1f : 0f)) < 0.0001f &&
-                Math.Abs(down - (_down ? 1f : 0f)) < 0.0001f)
+            if (changed) Invalidate();
+            if (Math.Abs(hover - hoverTarget) < 0.0001f && Math.Abs(down - downTarget) < 0.0001f)
                 _animTimer.Stop();
         };
     }
@@ -143,7 +153,18 @@ internal sealed class RoundButton : Button
                 break;
         }
 
-        var rect = new RectangleF(0.5f, 0.5f, Math.Max(0, Width - 1), Math.Max(0, Height - 1));
+        float navScale = Kind == ButtonKind.Nav ? 1f + 0.045f * _hoverAmount : 1f;
+        var visualState = g.Save();
+        if (navScale > 1.0005f)
+        {
+            g.TranslateTransform(Width / 2f, Height / 2f);
+            g.ScaleTransform(navScale, navScale);
+            g.TranslateTransform(-Width / 2f, -Height / 2f);
+        }
+
+        var rect = Kind == ButtonKind.Nav
+            ? new RectangleF(4f, 2f, Math.Max(0, Width - 8f), Math.Max(0, Height - 4f))
+            : new RectangleF(0.5f, 0.5f, Math.Max(0, Width - 1), Math.Max(0, Height - 1));
         if (bg.A > 0)
         {
             using var path = Theme.RoundRect(rect, Radius);
@@ -157,14 +178,6 @@ internal sealed class RoundButton : Button
             g.DrawPath(pen, path);
         }
 
-        float contentScale = Kind == ButtonKind.Nav ? 1f + 0.055f * _hoverAmount : 1f;
-        var contentState = g.Save();
-        if (contentScale > 1.0005f)
-        {
-            g.TranslateTransform(Width / 2f, Height / 2f);
-            g.ScaleTransform(contentScale, contentScale);
-            g.TranslateTransform(-Width / 2f, -Height / 2f);
-        }
         if (!string.IsNullOrEmpty(Icon))
         {
             using var iconFont = Theme.F(11.5f, FontStyle.Regular, "Segoe UI Symbol");
@@ -175,17 +188,12 @@ internal sealed class RoundButton : Button
         {
             Theme.DrawText(g, Text, Font, fg, new RectangleF(8, 0, Math.Max(0, Width - 16), Height), StringAlignment.Center, StringAlignment.Center);
         }
-        g.Restore(contentState);
+        g.Restore(visualState);
     }
 
     protected override void OnMouseEnter(EventArgs e)
     {
         _hover = true;
-        if (Kind == ButtonKind.Nav && _hoverAmount <= 0.01f)
-        {
-            _navBaseBounds = Bounds;
-            _navBaseValid = true;
-        }
         if (!_animTimer.Enabled) _animTimer.Start();
         base.OnMouseEnter(e);
     }
@@ -214,29 +222,10 @@ internal sealed class RoundButton : Button
     protected override void OnEnabledChanged(EventArgs e) { Invalidate(); base.OnEnabledChanged(e); }
     protected override void OnTextChanged(EventArgs e) { AccessibleName = Text; Invalidate(); base.OnTextChanged(e); }
 
-    private void ApplyNavBounds()
-    {
-        if (Kind != ButtonKind.Nav || !_navBaseValid) return;
-        int dw = (int)Math.Round(8 * _hoverAmount);
-        int dh = (int)Math.Round(4 * _hoverAmount);
-        var target = new Rectangle(
-            _navBaseBounds.X - dw / 2,
-            _navBaseBounds.Y - dh / 2,
-            _navBaseBounds.Width + dw,
-            _navBaseBounds.Height + dh);
-        if (Bounds != target) Bounds = target;
-    }
-
     protected override void Dispose(bool disposing)
     {
         if (disposing) _animTimer.Dispose();
         base.Dispose(disposing);
-    }
-
-    private static float MoveTowards(float current, float target, float maxDelta)
-    {
-        if (Math.Abs(target - current) <= maxDelta) return target;
-        return current + Math.Sign(target - current) * maxDelta;
     }
 
     private static Color Blend(Color from, Color to, float amount)

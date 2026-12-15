@@ -118,6 +118,9 @@ internal sealed class MainForm : Form
     private bool _modsInstallBusy;
     private string _modsLoadedKey = "";
     private CancellationTokenSource? _modsSearchCts;
+    private readonly System.Windows.Forms.Timer _pageTransitionTimer = new() { Interval = 15 };
+    private PictureBox? _pageTransitionOverlay;
+    private long _pageTransitionStart;
     private Point _gripStartMouse;
     private Size _gripStartSize;
 
@@ -133,6 +136,7 @@ internal sealed class MainForm : Form
         _injector = new AuthlibInjectorService(_log);
         _fabricService = new FabricService(_log);
         _modrinth = new ModrinthService(_log);
+        _pageTransitionTimer.Tick += (s, e) => StepPageTransition();
 
         AutoScaleMode = AutoScaleMode.Dpi;
         AutoScaleDimensions = new SizeF(96F, 96F);
@@ -257,7 +261,7 @@ internal sealed class MainForm : Form
             _closeButton.Top = _maxButton.Top = _minButton.Top = 0;
         };
 
-        _pageHost = new Panel { Dock = DockStyle.Fill, BackColor = Theme.Bg, Margin = new Padding(0) };
+        _pageHost = new BufferedPanel { Dock = DockStyle.Fill, BackColor = Theme.Bg, Margin = new Padding(0) };
         _mainLayout.Controls.Add(_pageHost, 0, 1);
 
         _footer = new Panel { Dock = DockStyle.Fill, BackColor = Theme.Footer, Margin = new Padding(0) };
@@ -513,6 +517,7 @@ internal sealed class MainForm : Form
             page.Dock = DockStyle.Fill;
             _pageHost.Controls.Add(page);
         }
+        _pageHost.Resize += (s, e) => FinishPageTransition();
     }
 
     private void WireEvents()
@@ -545,6 +550,8 @@ internal sealed class MainForm : Form
         _modsPage.DetailsRequested += OpenModDetails;
         _modsPage.InstallFabricRequested += () => _ = InstallFabricForSelectionAsync();
         _modsPage.OpenModsFolderRequested += OpenModsFolder;
+        _modsPage.ChangeModsDirectoryRequested += ChangeModsDirectory;
+        _modsPage.UninstallRequested += hit => UninstallMod(hit, true);
 
         _versionsPage.SelectionChanged += id =>
         {
@@ -625,7 +632,16 @@ internal sealed class MainForm : Form
             _modsLoadedKey = "";
         }
         _modsPage.SetTarget(isFabric, baseVersion, isFabric ? installed!.Id : null, installed != null);
-        _modsPage.SetInstalledProjects(ModInstallStore.LoadProjectIds(_config.GameDirectory));
+        _modsPage.SetModsDirectory(GetModsDirectory());
+        _modsPage.SetInstalledProjects(ModInstallStore.LoadProjectIds(GetModsDirectory()));
+    }
+
+    private string GetModsDirectory()
+    {
+        string dir = _config.ModsDirectory;
+        if (string.IsNullOrWhiteSpace(dir)) dir = Path.Combine(_config.GameDirectory, "mods");
+        try { return Path.GetFullPath(dir); }
+        catch { return Path.Combine(_config.GameDirectory, "mods"); }
     }
 
     private async Task EnsureModsLoadedAsync(bool force = false)
@@ -708,7 +724,7 @@ internal sealed class MainForm : Form
             }
 
             string mcVersion = string.IsNullOrWhiteSpace(target.GameVersion) ? target.Id : target.GameVersion;
-            string modsDir = Path.Combine(_config.GameDirectory, "mods");
+            string modsDir = GetModsDirectory();
             Directory.CreateDirectory(modsDir);
             _modsPage.SetIndeterminate($"正在解析「{hit.Title}」及必需依赖…");
             string lastLoggedFile = "";
@@ -724,11 +740,11 @@ internal sealed class MainForm : Form
             });
             var result = await _modrinth.InstallProjectAsync(hit.ProjectId, mcVersion, "fabric", modsDir,
                 installProgress, CancellationToken.None);
-            bool recorded = ModInstallStore.Record(_config.GameDirectory, result.Items);
+            bool recorded = ModInstallStore.Record(modsDir, result.Items);
             string summary = $"已安装「{hit.Title}」：{result.Items.Count} 个文件（含必需依赖）。重启 Fabric 版本后生效。";
             _modsPage.SetExternalBusy(false);
             _modsPage.FinishInstall(hit.ProjectId, true, summary);
-            var installedIds = new HashSet<string>(ModInstallStore.LoadProjectIds(_config.GameDirectory), StringComparer.OrdinalIgnoreCase);
+            var installedIds = new HashSet<string>(ModInstallStore.LoadProjectIds(modsDir), StringComparer.OrdinalIgnoreCase);
             foreach (var item in result.Items) installedIds.Add(item.ProjectId);
             _modsPage.SetInstalledProjects(installedIds);
             if (!recorded)
@@ -788,22 +804,87 @@ internal sealed class MainForm : Form
 
     private void OpenModsFolder()
     {
-        string dir = Path.Combine(_config.GameDirectory, "mods");
+        string dir = GetModsDirectory();
         try { Directory.CreateDirectory(dir); } catch { }
         OpenFolder(dir);
+    }
+
+    private void ChangeModsDirectory()
+    {
+        if (_modsInstallBusy)
+        {
+            _modsPage.SetStatus("当前正在安装模组，请稍后再更改模组目录。");
+            return;
+        }
+        string current = GetModsDirectory();
+        using var dialog = new FolderBrowserDialog
+        {
+            Description = "选择模组存放目录（mods 文件夹）",
+            ShowNewFolderButton = true,
+            SelectedPath = Directory.Exists(current) ? current : _config.GameDirectory
+        };
+        if (dialog.ShowDialog(this) != DialogResult.OK || string.IsNullOrWhiteSpace(dialog.SelectedPath)) return;
+        try
+        {
+            string chosen = Path.GetFullPath(dialog.SelectedPath);
+            Directory.CreateDirectory(chosen);
+            string defaultDir = Path.GetFullPath(Path.Combine(_config.GameDirectory, "mods"));
+            _config.ModsDirectory = string.Equals(chosen, defaultDir, StringComparison.OrdinalIgnoreCase) ? "" : chosen;
+            _config.Normalize();
+            AppPaths.SaveConfig(_config);
+            _log.Write("模组目录已设置为：" + GetModsDirectory());
+            UpdateModsTarget();
+            _modsPage.SetStatus("模组目录已更改：" + GetModsDirectory());
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show(this, "更改模组目录失败：\r\n" + ex.Message, "模组库", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+        }
+    }
+
+    private void UninstallMod(ModrinthSearchHit hit, bool ask)
+    {
+        if (_busy || _gameRunning || _modsInstallBusy)
+        {
+            _modsPage.SetStatus("当前有其他操作正在进行，请稍后再卸载。");
+            return;
+        }
+        if (ask)
+        {
+            var answer = MessageBox.Show(this, $"确定卸载「{hit.Title}」吗？\r\n会删除该模组在模组目录中的文件。",
+                "卸载模组", MessageBoxButtons.YesNo, MessageBoxIcon.Question);
+            if (answer != DialogResult.Yes) return;
+        }
+        string modsDir = GetModsDirectory();
+        var result = ModInstallStore.Uninstall(modsDir, hit.ProjectId);
+        _modsPage.SetInstalledProjects(ModInstallStore.LoadProjectIds(modsDir));
+        string message;
+        if (result.RemainingFiles.Count > 0)
+            message = $"卸载「{hit.Title}」没有完成：{result.RemainingFiles.Count} 个文件被占用，请关闭游戏窗口后再试。";
+        else if (result.RemovedFiles.Count > 0)
+            message = $"已卸载「{hit.Title}」：删除 {result.RemovedFiles.Count} 个文件。";
+        else
+            message = "没有找到该模组的安装记录或文件。";
+        _modsPage.SetStatus(message);
+        _log.Write(message, result.RemainingFiles.Count > 0 ? "WARN" : "INFO");
     }
 
     private void OpenModDetails(ModrinthSearchHit hit)
     {
         using var dialog = new ModDetailForm(_modrinth, hit, _modsPage.IsInstalled(hit.ProjectId));
-        if (dialog.ShowDialog(this) == DialogResult.OK && dialog.InstallRequested)
+        if (dialog.ShowDialog(this) != DialogResult.OK) return;
+        if (dialog.InstallRequested)
         {
             if (!_modsPage.InstallFromDetails(hit))
             {
-                _log.Write("当前有操作正在进行，暂时无法从详情页安装模组。", "WARN");
+                _log.Write("当前有操作正在进行，请稍后再从详情页安装模组。", "WARN");
                 MessageBox.Show(this, "当前有操作正在进行，请稍后再点击安装。", "模组库",
                     MessageBoxButtons.OK, MessageBoxIcon.Information);
             }
+        }
+        else if (dialog.UninstallRequested)
+        {
+            UninstallMod(hit, false);
         }
     }
 
@@ -882,12 +963,84 @@ internal sealed class MainForm : Form
     private void ShowPage(string key)
     {
         if (!_pages.ContainsKey(key)) return;
+        bool alreadyVisible = string.Equals(_currentPage, key, StringComparison.Ordinal) &&
+                              _pages[key].Visible;
+        if (alreadyVisible)
+        {
+            if (key == "mods") _ = EnsureModsLoadedAsync();
+            return;
+        }
+
+        FinishPageTransition();
+        Bitmap? snapshot = null;
+        if (!string.IsNullOrEmpty(_currentPage) &&
+            _pages.TryGetValue(_currentPage, out var oldPage) &&
+            oldPage.Visible && oldPage.Width > 0 && oldPage.Height > 0)
+        {
+            try
+            {
+                snapshot = new Bitmap(oldPage.Width, oldPage.Height);
+                oldPage.DrawToBitmap(snapshot, new Rectangle(0, 0, snapshot.Width, snapshot.Height));
+            }
+            catch
+            {
+                snapshot?.Dispose();
+                snapshot = null;
+            }
+        }
+
         _currentPage = key;
         foreach (var kv in _pages) kv.Value.Visible = kv.Key == key;
         foreach (var kv in _navButtons) kv.Value.Selected = kv.Key == key;
         _titleBarPage.Text = _pageTitles.GetValueOrDefault(key, "");
         if (key == "logs") _logsPage.ScrollToEnd();
+        if (snapshot != null) StartPageTransition(snapshot);
         if (key == "mods") _ = EnsureModsLoadedAsync();
+    }
+
+    private void StartPageTransition(Image snapshot)
+    {
+        var overlay = new PictureBox
+        {
+            Image = snapshot,
+            SizeMode = PictureBoxSizeMode.StretchImage,
+            Bounds = _pageHost.ClientRectangle,
+            BackColor = Theme.Bg,
+            Enabled = false,
+            TabStop = false
+        };
+        _pageTransitionOverlay = overlay;
+        _pageHost.Controls.Add(overlay);
+        overlay.BringToFront();
+        _pageTransitionStart = Environment.TickCount64;
+        _pageTransitionTimer.Stop();
+        _pageTransitionTimer.Start();
+    }
+
+    private void StepPageTransition()
+    {
+        var overlay = _pageTransitionOverlay;
+        if (overlay == null || overlay.IsDisposed)
+        {
+            FinishPageTransition();
+            return;
+        }
+        double t = Math.Clamp((Environment.TickCount64 - _pageTransitionStart) / 200.0, 0, 1);
+        double eased = 1 - Math.Pow(1 - t, 3);
+        overlay.Left = -(int)Math.Round(eased * Math.Max(1, overlay.Width));
+        if (t >= 1) FinishPageTransition();
+    }
+
+    private void FinishPageTransition()
+    {
+        _pageTransitionTimer.Stop();
+        var overlay = _pageTransitionOverlay;
+        _pageTransitionOverlay = null;
+        if (overlay == null) return;
+        var image = overlay.Image;
+        overlay.Parent?.Controls.Remove(overlay);
+        overlay.Dispose();
+        image?.Dispose();
     }
 
     private void SetBusy(bool busy)
@@ -1189,7 +1342,10 @@ internal sealed class MainForm : Form
             }
             SetStage("正在启动游戏…");
             var plan = LaunchBuilder.Build(details, _config.GameDirectory, installed.Directory, installed.JarPath,
-                java.JavaExecutable, "1.0.6", launchAccount, _config.MemoryMB);
+                java.JavaExecutable, "1.0.7", launchAccount, _config.MemoryMB,
+                string.Equals(installed.Loader, "fabric", StringComparison.OrdinalIgnoreCase)
+                    ? GetModsDirectory()
+                    : null);
             _log.Write($"使用 Java：{java.VersionName}（{java.JavaExecutable}）");
             if (details.JavaMajor > 0 && java.MajorVersion > details.JavaMajor)
                 _log.Write($"Java {java.MajorVersion} 高于版本声明的 Java {details.JavaMajor}；如遇到兼容问题，请在设置中改用自动官方运行时。", "WARN");

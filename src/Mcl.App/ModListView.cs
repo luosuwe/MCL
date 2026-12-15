@@ -23,7 +23,7 @@ internal sealed class ModListView : Control
     private const int CardGap = 10;
     private const int TopPad = 4;
     private const int BottomPad = 42;
-    private const int EntranceDurationMs = 320;
+    private const int EntranceDurationMs = 280;
     private const int ScrollWidth = 10;
 
     private readonly Font _titleFont = Theme.F(10.5f, FontStyle.Bold);
@@ -52,6 +52,7 @@ internal sealed class ModListView : Control
     private string _emptyText = "输入关键词搜索，或直接查看热门 Fabric 模组。";
 
     public event Action<ModrinthSearchHit>? InstallRequested;
+    public event Action<ModrinthSearchHit>? UninstallRequested;
     public event Action<ModrinthSearchHit>? DetailsRequested;
     public event EventHandler? LoadMoreRequested;
 
@@ -132,7 +133,7 @@ internal sealed class ModListView : Control
             {
                 Hit = hit,
                 AddedAt = now,
-                DelayMs = Math.Min(batchIndex, 7) * 42
+                DelayMs = Math.Min(batchIndex, 7) * 30
             };
             _items.Add(item);
             var cached = ModIconCache.GetCached(hit.ProjectId);
@@ -220,7 +221,8 @@ internal sealed class ModListView : Control
                 else active = true;
             }
             float target = i == _hoverIndex ? 1f : 0f;
-            float next = MoveTowards(item.Hover, target, 0.18f);
+            float next = item.Hover + (target - item.Hover) * 0.20f;
+            if (Math.Abs(target - next) < 0.004f) next = target;
             if (Math.Abs(next - item.Hover) > 0.0001f)
             {
                 item.Hover = next;
@@ -304,8 +306,8 @@ internal sealed class ModListView : Control
                     ? 1f
                     : (float)Math.Clamp((now - item.AddedAt - item.DelayMs) / (double)EntranceDurationMs, 0, 1);
                 float eased = 1f - (float)Math.Pow(1 - progress, 3);
-                float slide = (1 - eased) * 72f;
-                float scale = 0.86f + 0.14f * eased;
+                float slide = (1 - eased) * 36f;
+                float scale = 0.92f + 0.08f * eased;
                 var state = g.Save();
                 if (progress < 1f)
                 {
@@ -367,28 +369,37 @@ internal sealed class ModListView : Control
         float buttonWidth = 96;
         float textLeft = rect.Left + 80;
         float textWidth = Math.Max(80, rect.Right - 14 - buttonWidth - 16 - textLeft);
+        bool installed = _installed.Contains(hit.ProjectId);
+        float titleWidth = installed ? Math.Max(40, textWidth - 62) : textWidth;
         Theme.DrawText(g, hit.Title, _titleFont, Theme.Text,
-            new RectangleF(textLeft, rect.Top + 10, textWidth, 24));
+            new RectangleF(textLeft, rect.Top + 10, titleWidth, 24));
+        if (installed)
+        {
+            var badge = new RectangleF(textLeft + titleWidth + 6, rect.Top + 13, 52, 19);
+            Theme.FillRound(g, badge, 7, Color.FromArgb(27, 61, 43));
+            Theme.DrawText(g, "已安装", _metaFont, Color.FromArgb(134, 239, 172), badge,
+                StringAlignment.Center, StringAlignment.Center);
+        }
         Theme.DrawText(g, $"作者：{hit.Author} · 下载 {FormatCount(hit.Downloads)}", _metaFont, Theme.Faint,
             new RectangleF(textLeft, rect.Top + 34, textWidth, 18));
         Theme.DrawText(g, hit.Description, _descFont, Theme.Muted,
             new RectangleF(textLeft, rect.Top + 56, textWidth, 22));
 
         var buttonRect = InstallRect(index);
-        bool installed = _installed.Contains(hit.ProjectId);
         bool installing = string.Equals(_installingProject, hit.ProjectId, StringComparison.OrdinalIgnoreCase);
         bool anyInstalling = !string.IsNullOrEmpty(_installingProject);
-        bool buttonHover = index == _hoverInstallIndex && !installed && !anyInstalling && _installEnabled;
+        bool buttonHover = index == _hoverInstallIndex && !anyInstalling && _installEnabled;
         Color buttonFill;
         Color buttonFore;
         Color buttonBorder = Color.Transparent;
         string buttonText;
         if (installed)
         {
-            buttonFill = Theme.Surface2;
-            buttonFore = Theme.Faint;
-            buttonBorder = Theme.BorderLight;
-            buttonText = "已安装";
+            bool canAct = _installEnabled && !anyInstalling;
+            buttonFill = canAct && buttonHover ? Color.FromArgb(76, 31, 40) : Theme.Surface2;
+            buttonFore = canAct ? Color.FromArgb(252, 165, 165) : Theme.Faint;
+            buttonBorder = Color.FromArgb(92, 43, 53);
+            buttonText = "卸载";
         }
         else if (installing)
         {
@@ -536,8 +547,8 @@ internal sealed class ModListView : Control
         if (index >= 0 && InstallRect(index).Contains(e.Location))
         {
             var hit = _items[index].Hit;
-            bool canInstall = _installEnabled && string.IsNullOrEmpty(_installingProject) && !_installed.Contains(hit.ProjectId);
-            if (canInstall) _pressedInstallIndex = index;
+            bool canAct = _installEnabled && string.IsNullOrEmpty(_installingProject);
+            if (canAct) _pressedInstallIndex = index;
         }
         Invalidate();
     }
@@ -559,8 +570,12 @@ internal sealed class ModListView : Control
                 if (pressed < _items.Count && InstallRect(pressed).Contains(e.Location))
                 {
                     var hit = _items[pressed].Hit;
-                    bool canInstall = _installEnabled && string.IsNullOrEmpty(_installingProject) && !_installed.Contains(hit.ProjectId);
-                    if (canInstall) InstallRequested?.Invoke(hit);
+                    bool canAct = _installEnabled && string.IsNullOrEmpty(_installingProject);
+                    if (canAct)
+                    {
+                        if (_installed.Contains(hit.ProjectId)) UninstallRequested?.Invoke(hit);
+                        else InstallRequested?.Invoke(hit);
+                    }
                 }
             }
         }
@@ -599,12 +614,6 @@ internal sealed class ModListView : Control
             _emptyFont.Dispose();
         }
         base.Dispose(disposing);
-    }
-
-    private static float MoveTowards(float current, float target, float maxDelta)
-    {
-        if (Math.Abs(target - current) <= maxDelta) return target;
-        return current + Math.Sign(target - current) * maxDelta;
     }
 
     private static string FormatCount(long count)

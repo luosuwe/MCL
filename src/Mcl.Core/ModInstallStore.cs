@@ -10,10 +10,15 @@ public sealed class ModInstallRecord
     public DateTime InstalledAt { get; set; }
 }
 
+public sealed class ModUninstallResult
+{
+    public List<string> RemovedFiles { get; set; } = new();
+    public List<string> RemainingFiles { get; set; } = new();
+}
+
 /// <summary>
-/// Persists which Modrinth projects are installed in the game directory's
-/// mods folder. The metadata lives next to the mods themselves
-/// (&lt;gameDir&gt;/mods/.mcl-installed.json).
+/// Persists which Modrinth projects are installed in a mods folder. The
+/// metadata lives next to the mods themselves (&lt;modsDir&gt;/.mcl-installed.json).
 /// </summary>
 public static class ModInstallStore
 {
@@ -23,19 +28,18 @@ public static class ModInstallStore
             new(StringComparer.OrdinalIgnoreCase);
     }
 
-    public static string StorePath(string gameDir) =>
-        Path.Combine(gameDir, "mods", ".mcl-installed.json");
+    public static string StorePath(string modsDir) =>
+        Path.Combine(modsDir, ".mcl-installed.json");
 
-    public static Dictionary<string, ModInstallRecord> Load(string gameDir)
+    public static Dictionary<string, ModInstallRecord> Load(string modsDir)
     {
         var result = new Dictionary<string, ModInstallRecord>(StringComparer.OrdinalIgnoreCase);
         try
         {
-            string path = StorePath(gameDir);
+            string path = StorePath(modsDir);
             if (!File.Exists(path)) return result;
             var data = JsonSerializer.Deserialize<StoreData>(File.ReadAllText(path, Encoding.UTF8));
             if (data?.Projects == null) return result;
-            string modsDir = Path.Combine(gameDir, "mods");
             foreach (var kv in data.Projects)
             {
                 if (string.IsNullOrWhiteSpace(kv.Key) || kv.Value == null) continue;
@@ -57,18 +61,17 @@ public static class ModInstallStore
         return result;
     }
 
-    public static HashSet<string> LoadProjectIds(string gameDir)
+    public static HashSet<string> LoadProjectIds(string modsDir)
     {
-        return Load(gameDir).Keys.ToHashSet(StringComparer.OrdinalIgnoreCase);
+        return Load(modsDir).Keys.ToHashSet(StringComparer.OrdinalIgnoreCase);
     }
 
-    public static bool Record(string gameDir, IEnumerable<ModrinthInstallItem> items)
+    public static bool Record(string modsDir, IEnumerable<ModrinthInstallItem> items)
     {
         try
         {
-            string modsDir = Path.Combine(gameDir, "mods");
             Directory.CreateDirectory(modsDir);
-            var current = Load(gameDir);
+            var current = Load(modsDir);
             foreach (var group in items
                          .Where(i => !string.IsNullOrWhiteSpace(i.ProjectId) && !string.IsNullOrWhiteSpace(i.FileName))
                          .GroupBy(i => i.ProjectId, StringComparer.OrdinalIgnoreCase))
@@ -93,9 +96,64 @@ public static class ModInstallStore
                     InstalledAt = DateTime.UtcNow
                 };
             }
-            string path = StorePath(gameDir);
+            return Save(modsDir, current);
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    public static ModUninstallResult Uninstall(string modsDir, string projectId)
+    {
+        var result = new ModUninstallResult();
+        try
+        {
+            var current = Load(modsDir);
+            if (!current.TryGetValue(projectId, out var record)) return result;
+            var remaining = new List<string>();
+            foreach (string file in record.Files)
+            {
+                string path = Path.Combine(modsDir, Path.GetFileName(file));
+                try
+                {
+                    if (File.Exists(path))
+                    {
+                        File.Delete(path);
+                        result.RemovedFiles.Add(file);
+                    }
+                }
+                catch
+                {
+                    remaining.Add(file);
+                }
+            }
+            if (remaining.Count > 0)
+            {
+                record.Files = remaining;
+                current[projectId] = record;
+            }
+            else
+            {
+                current.Remove(projectId);
+            }
+            Save(modsDir, current);
+            result.RemainingFiles = remaining;
+        }
+        catch
+        {
+            // The caller reports whatever could not be removed.
+        }
+        return result;
+    }
+
+    private static bool Save(string modsDir, Dictionary<string, ModInstallRecord> projects)
+    {
+        try
+        {
+            string path = StorePath(modsDir);
             string temp = path + ".tmp";
-            var data = new StoreData { Projects = current };
+            var data = new StoreData { Projects = projects };
             File.WriteAllText(temp, JsonSerializer.Serialize(data, new JsonSerializerOptions { WriteIndented = true }),
                 new UTF8Encoding(false));
             File.Move(temp, path, true);

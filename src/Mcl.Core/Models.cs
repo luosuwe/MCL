@@ -68,6 +68,7 @@ public sealed class InstalledVersion
 public sealed class AppConfig
 {
     public string GameDirectory { get; set; } = "";
+    public string ModsDirectory { get; set; } = "";
     public string Username { get; set; } = "Player";
     public int MemoryMB { get; set; } = 0;
     public bool UseOfficialJava { get; set; } = true;
@@ -109,6 +110,9 @@ public sealed class AppConfig
         if (string.IsNullOrWhiteSpace(GameDirectory))
             GameDirectory = AppPaths.DefaultGameDirectory;
         GameDirectory = Path.GetFullPath(GameDirectory);
+        ModsDirectory ??= "";
+        if (!string.IsNullOrWhiteSpace(ModsDirectory))
+            ModsDirectory = Path.GetFullPath(ModsDirectory);
         if (string.IsNullOrWhiteSpace(Username))
             Username = "Player";
         Username = Username.Trim();

@@ -21,6 +21,7 @@ internal sealed class ModDetailForm : Form
     private ModrinthProjectInfo? _project;
 
     public bool InstallRequested { get; private set; }
+    public bool UninstallRequested { get; private set; }
 
     public ModDetailForm(ModrinthService service, ModrinthSearchHit hit, bool installed)
     {
@@ -113,7 +114,9 @@ internal sealed class ModDetailForm : Form
         };
         _status = new Label
         {
-            Text = "按 Esc 关闭；点击「安装」会把模组下载到当前 Fabric 版本的 mods 文件夹。",
+            Text = installed
+                ? "按 Esc 关闭；点击「卸载模组」会删除此模组在模组目录中的文件。"
+                : "按 Esc 关闭；点击「安装」会把模组下载到当前模组的 mods 目录。",
             Location = new Point(24, 562),
             Size = new Size(480, 24),
             ForeColor = Theme.Muted,
@@ -132,13 +135,12 @@ internal sealed class ModDetailForm : Form
         };
         _installButton = new RoundButton
         {
-            Kind = ButtonKind.Primary,
-            Text = installed ? "已安装" : "安装",
+            Kind = installed ? ButtonKind.Danger : ButtonKind.Primary,
+            Text = installed ? "卸载模组" : "安装",
             Location = new Point(190, 596),
             Size = new Size(112, 38),
             BackColor = Theme.Bg,
-            Font = Theme.F(9.5f, FontStyle.Bold),
-            Enabled = !installed
+            Font = Theme.F(9.5f, FontStyle.Bold)
         };
         var closeButton = new RoundButton
         {
@@ -153,7 +155,8 @@ internal sealed class ModDetailForm : Form
         _installButton.Click += (s, e) =>
         {
             if (!_installButton.Enabled) return;
-            InstallRequested = true;
+            if (installed) UninstallRequested = true;
+            else InstallRequested = true;
             DialogResult = DialogResult.OK;
             Close();
         };
