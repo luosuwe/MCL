@@ -1,0 +1,143 @@
+# MCL — 独立 Minecraft 官方原版下载与启动器
+
+MCL 是一个面向 Windows 10/11 x64 的单文件 Minecraft 启动器：界面与使用方式参考 PCL，但只使用 **Mojang 官方版本清单、官方客户端、官方资源与官方 Java 运行时**。`MCL.exe` 为自包含单文件，不需要预先安装 .NET 或 Java。
+
+## 功能
+
+- **官方版本目录**：读取 `version_manifest_v2.json`，列出正式版、快照、旧 Beta 与旧 Alpha；支持搜索和分类筛选。
+- **完整安装官方游戏文件**：客户端 JAR、全部 Windows 库、旧版本 Natives 提取、资源索引与全部资源对象、日志配置，逐文件校验 SHA-1。
+- **自动安装官方 Java 运行时**：根据版本清单里的 `javaVersion.component` 从 Mojang 官方 Java 目录下载对应运行时（如 `jre-legacy`、`java-runtime-delta`、`java-runtime-epsilon`），无需系统预装 Java。
+- **自定义游戏目录**：安装和启动目录可在「设置」中自由修改，布局为标准 `.minecraft`（`versions` / `libraries` / `assets`），可与 PCL、官方启动器共用。下载页也提供「更改游戏目录」入口。
+- **安装时选择语言**：下载页的「安装语言」默认 **简体中文（中国大陆）**；安装完成时自动写入 `options.txt` 的 `lang:` 项。旧版本（1.10.2 及之前）会自动改用 `zh_CN` 这类旧式语言代码，1.11+ 使用 `zh_cn`。
+- **启动游戏**：离线模式（玩家名称 → 离线 UUID）、自定义内存、旧版虚拟资源与 Natives、版本匹配的 JVM 参数、日志配置参数。
+- **版本管理**：查看已安装的官方版本、启动、打开版本目录、安全删除版本目录（不会删除存档、资源和本地库）。
+- **设置**：游戏目录、下载线程数（4–64）、官方 Java / 自定义 Java、数据目录。
+- **日志**：下载、校验、Java 准备与启动过程全部记录到日志页和日志文件。
+
+## 快速开始
+
+1. 双击运行 `dist\MCL.exe`。
+2. 在「设置」① 选择游戏目录（也可以点「下载游戏」页右上角的「更改游戏目录」），然后点右上角「保存设置」。
+3. 进入「下载游戏」，选择一个版本（默认选中最新正式版）。
+4. 在底部选择「安装语言」（默认简体中文），点击「下载并安装」。
+5. 安装完成后会自动回到「启动游戏」页，点击「启动游戏」即可。
+
+> 玩家名称是离线登录名称：1–16 个字符，不能包含空格。MCL 会使用 `OfflinePlayer:<name>` 生成与原版一致的离线 UUID。
+
+### 关于 Windows SmartScreen 提示
+
+发行包中的 EXE 没有购买商业代码签名证书。从聊天、压缩包或网络拿到的新程序第一次运行时，Windows 11 可能弹出「Windows 已保护你的电脑 / Microsoft Defender SmartScreen 阻止了无法识别的应用启动」。这是 **SmartScreen 的发布者信誉拦截，不是病毒或木马检测结果**。
+
+- 双击 `MCL.exe` 后如果出现该窗口：点击窗口左侧的 **「更多信息」**，再点击出现的 **「仍要运行」**（弹窗中只有「不运行」时，先点文字「更多信息」）。
+- 本机 Microsoft Defender 已完成对最终 `MCL.exe` 的自定义扫描，未发现任何威胁。
+- 微软文档说明自签名证书与无签名的 SmartScreen 行为相同；自 2024 年起 OV/EV 证书也不再提供即时免提示，信誉按文件哈希随下载/运行量积累（[Microsoft 文档](https://learn.microsoft.com/zh-cn/windows/apps/package-and-deploy/smartscreen-reputation)）。因此新编译的未签名 EXE 第一次运行出现该提示是正常的；本项目没有伪造签名或绕过 Defender。
+
+### 游戏目录
+
+- 默认目录：`MCL.exe` 所在目录下的 `.minecraft`（可写时）；不可写时使用 `%APPDATA%\MCL\minecraft`。
+- 修改方式：「设置 → 游戏目录」输入或「浏览…」选择文件夹，点击「保存设置」后立即重新扫描该目录中的已安装版本。
+- 若目标目录已有 `.minecraft` 数据（例如 PCL 的版本），把目录指向它即可识别其中没有 `inheritsFrom` 的官方原版版本；缺失的官方文件会在启动前自动补齐。
+
+### 语言
+
+语言选择保存在配置和 `options.txt` 中，因此下次启动仍然生效；游戏内也可以在「选项 → 语言」中再次修改。
+
+- 安装时：会按你选择的语言重写（或创建）`<游戏目录>/options.txt` 中的 `lang:`。
+- 直接启动已有安装且没有 `options.txt` 时：使用设置里保存的语言（默认 `zh_cn`）创建 `options.txt`。
+- 已有 `options.txt` 时：普通启动不会覆盖你在游戏里改过的语言。
+
+### 数据位置
+
+| 内容 | 路径 |
+| --- | --- |
+| 配置、日志 | `%APPDATA%\MCL`（不可写时回退到 `MCL.exe` 同级的 `data`） |
+| 缓存、官方 Java 运行时 | `%LOCALAPPDATA%\MCL`（不可写时回退到 `data\local`） |
+| 游戏文件（默认） | `MCL.exe` 同级 `.minecraft`（不可写时为 `%APPDATA%\MCL\minecraft`） |
+
+## 官方下载源
+
+MCL 不内置、不镜像任何游戏文件；所有内容都在安装/启动时从 Mojang 官方地址获取：
+
+- 版本清单：`https://piston-meta.mojang.com/mc/game/version_manifest_v2.json`
+- 版本 JSON / 资源索引 / 日志配置：清单中给出的 `piston-meta.mojang.com` 或 `piston-data.mojang.com` 地址
+- 客户端与库：`piston-data.mojang.com`、`libraries.minecraft.net`
+- 资源对象：`https://resources.download.minecraft.net/<hash前2位>/<hash>`
+- Java 运行时目录：`https://launchermeta.mojang.com/v1/products/java-runtime/2ec0cc96c44e5a76b9c8b7c39df7210883d12871/all.json`
+
+下载器会校验每个文件的 SHA-1 与大小；失败的请求最多重试 4 次，并带响应头 45 秒、单次读取 35 秒的防卡死超时。
+
+## 当前范围
+
+- 只支持 **Mojang 官方原版（vanilla）**。带 `inheritsFrom` 的 Forge / Fabric / NeoForge / 整合包版本不会出现在列表中。
+- 登录方式为离线模式；当前版本不包含 Microsoft/Xbox 正版登录。
+- 构建与发布目标为 Windows x64；其他平台未提供可执行文件。
+
+## 命令行版本（可选，供验证与自动化）
+
+源码包含 `Mcl.Cli`，共享同一套下载、Java 与启动核心：
+
+```powershell
+dotnet run --project src/Mcl.Cli -- manifest
+dotnet run --project src/Mcl.Cli -- install 1.21.5 --game-dir "D:\Games\.minecraft" --lang zh_cn
+dotnet run --project src/Mcl.Cli -- installed --game-dir "D:\Games\.minecraft"
+dotnet run --project src/Mcl.Cli -- launch 1.21.5 --game-dir "D:\Games\.minecraft" --username Steve --memory 4096
+```
+
+`install` 支持 `--no-java`；`launch` 支持 `--java <可执行文件>`、`--verify`。
+
+## 从源码构建
+
+需要 .NET 8 SDK（Windows）：
+
+```powershell
+.\scripts\build.ps1
+```
+
+或手动执行：
+
+```powershell
+dotnet publish src\Mcl.App\Mcl.App.csproj -c Release -r win-x64 --self-contained true `
+  -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true `
+  -p:EnableCompressionInSingleFile=true -p:DebugType=None -p:DebugSymbols=false -o dist
+```
+
+输出是单个 `dist\MCL.exe`（约 64 MB）。`scripts\screenshot.ps1` 与 `scripts\ui-click.ps1` 是本地验证用的截图/UI 自动化辅助脚本，不参与程序运行。
+
+如果已有受信任的代码签名证书，可以在构建时直接签名（不带证书时不会签名）：
+
+```powershell
+.\scripts\build.ps1 -PfxPath "C:\keys\codesign.pfx" -PfxPassword "PFX密码"
+# 或使用当前用户证书存储中的证书：
+.\scripts\build.ps1 -CertThumbprint "证书指纹"
+```
+
+签名是解决“未知发布者”提示的程序侧正途；但这台机器上没有可用的受信任代码签名证书，因此当前发布的 EXE 仍未签名。
+
+## 目录结构
+
+```
+src/Mcl.Core/    版本清单、下载器、资源/本地库、Java 运行时、语言、启动参数
+src/Mcl.App/     WinForms 界面（启动、下载、版本、设置、日志）
+src/Mcl.Cli/     命令行工具
+assets/          应用图标
+scripts/         构建与验证脚本
+dist/            发布目录（MCL.exe）
+```
+
+## 验证记录
+
+- Minecraft **1.7.10**：完整安装（710 个去重文件 / 133.1 MB）、Mojang 官方 `jre-legacy` Java 8 下载、离线参数启动；命令行与 WinForms 界面都成功进入游戏标题界面（窗口标题 `Minecraft 1.7.10`）。
+- 语言：对 1.7.10 安装 `zh_cn` 后，依据资源索引正确写入 `options.txt` 的 `lang:zh_CN`。
+- Minecraft **26.4**（验证时的最新正式版，2026-12-08 发布）：完整安装 5482 个任务 / 589.2 MB 游戏文件（客户端 42.6 MB、全部资源对象与本地库），自动下载 `java-runtime-epsilon` / Java 25（411 个文件 / 101.2 MB）；`options.txt` 写入 `lang:zh_cn`。使用 Java 25 离线参数启动成功，Vulkan 后端初始化、窗口标题 `Minecraft 26.4`、正常进入主菜单后退出码 0。（离线模式下 Realms 登录报错属于预期，不影响单人游戏或局域网。）
+- 下载器：删除一个已校验的资源对象后重新安装，能够只补下缺失文件并通过 SHA-1 校验。
+- 自定义游戏目录：经界面设置为包含中文和空格的路径（`我的世界 测试目录`）并保存，配置写入、已安装版本重新扫描均正常。
+- 干净首次启动：无配置文件、无游戏目录、无 Java 运行时的情况下启动最终单文件 EXE，自动生成默认配置（默认活动目录为 EXE 同级 `.minecraft`，默认语言 `zh_cn`），界面正常显示「尚未安装」引导。
+- 安全扫描：2026-12-15 使用 Windows Defender 对最终 `dist\MCL.exe` 执行自定义扫描，扫描完成且没有新增任何威胁检测。
+
+---
+
+MCL 与 Mojang / Microsoft 没有关联，也不分发任何 Minecraft 游戏文件。
+
+## 许可证
+
+本项目使用 MIT License，详见 [LICENSE](LICENSE)。
