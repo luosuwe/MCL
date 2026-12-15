@@ -2,6 +2,8 @@
 
 MCL 是一个面向 Windows 10/11 x64 的单文件 Minecraft 启动器：界面与使用方式参考 PCL，但只使用 **Mojang 官方版本清单、官方客户端、官方资源与官方 Java 运行时**。`MCL.exe` 为自包含单文件，不需要预先安装 .NET 或 Java。
 
+![启动页](docs/screenshots/launch.png)
+
 ## 功能
 
 - **官方版本目录**：读取 `version_manifest_v2.json`，列出正式版、快照、旧 Beta 与旧 Alpha；支持搜索和分类筛选。
@@ -28,7 +30,7 @@ MCL 是一个面向 Windows 10/11 x64 的单文件 Minecraft 启动器：界面�
 
 发行包中的 EXE 没有购买商业代码签名证书。从聊天、压缩包或网络拿到的新程序第一次运行时，Windows 11 可能弹出「Windows 已保护你的电脑 / Microsoft Defender SmartScreen 阻止了无法识别的应用启动」。这是 **SmartScreen 的发布者信誉拦截，不是病毒或木马检测结果**。
 
-- 双击 `MCL.exe` 后如果出现该窗口：点击窗口左侧的 **「更多信息」**，再点击出现的 **「仍要运行」**（弹窗中只有「不运行」时，先点文字「更多信息」）。
+- 双击 `MCL.exe` 后如果出现该窗口：点击窗口左侧的 **「更多信息」**，再点击出现的 **「仍要运行」**（截图中只有「不运行」时，先点文字「更多信息」）。
 - 本机 Microsoft Defender 已完成对最终 `MCL.exe` 的自定义扫描，未发现任何威胁。
 - 微软文档说明自签名证书与无签名的 SmartScreen 行为相同；自 2024 年起 OV/EV 证书也不再提供即时免提示，信誉按文件哈希随下载/运行量积累（[Microsoft 文档](https://learn.microsoft.com/zh-cn/windows/apps/package-and-deploy/smartscreen-reputation)）。因此新编译的未签名 EXE 第一次运行出现该提示是正常的；本项目没有伪造签名或绕过 Defender。
 
@@ -112,6 +114,8 @@ dotnet publish src\Mcl.App\Mcl.App.csproj -c Release -r win-x64 --self-contained
 ```
 
 签名是解决“未知发布者”提示的程序侧正途；但这台机器上没有可用的受信任代码签名证书，因此当前发布的 EXE 仍未签名。
+
+签名状态与后续步骤见 [SIGNING.md](SIGNING.md)。
 
 ## 目录结构
 
