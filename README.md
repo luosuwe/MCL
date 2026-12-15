@@ -13,6 +13,7 @@ MCL 是一个面向 Windows 10/11 x64 的单文件 Minecraft 启动器：界面�
 - **安装时选择语言**：下载页的「安装语言」默认 **简体中文（中国大陆）**；安装完成时自动写入 `options.txt` 的 `lang:` 项。旧版本（1.10.2 及之前）会自动改用 `zh_CN` 这类旧式语言代码，1.11+ 使用 `zh_cn`。
 - **启动游戏**：离线登录（玩家名称 → 离线 UUID）或微软正版登录、自定义内存、旧版虚拟资源与 Natives、版本匹配的 JVM 参数、日志配置参数。
 - **微软正版登录与联机**：使用微软设备代码流登录，依次完成 Microsoft / Xbox Live / XSTS / Minecraft Services 认证，读取正版档案名称与 UUID；启动时使用正版访问令牌，可进入正版 online-mode 服务器与 Realms。登录状态使用当前 Windows 用户的 DPAPI 加密保存，令牌到期会自动刷新。
+- **邮箱登录（第三方外置认证）**：与 PCL 同类的外置登录方式。填写认证服务器（Yggdrasil API 地址）、邮箱/用户名和密码，启动时自动下载并加载 authlib-injector，可进入使用同一认证服务器的联机服务器。它属于第三方认证，不是微软正版登录，进不了官方正版服务器与 Realms；密码只用于本次登录，不会保存。
 - **键盘与输入法兼容**：Minecraft 26.3/26.4 在 Windows 的 OpenGL 渲染后端下存在原版键盘输入 bug（MC-311297）：没有打开文本框时，WASD 也会被中文输入法捕获并出现候选框。MCL 会自动给 26.3+ 版本添加 `--graphicsBackend vulkan` 规避该问题；游戏窗口出现后会自动切换到游戏并最小化启动器，避免按键继续落在启动器输入框里。
 - **版本管理**：查看已安装的官方版本、启动、打开版本目录、安全删除版本目录（不会删除存档、资源和本地库）。
 - **设置**：游戏目录、下载线程数（4–64）、官方 Java / 自定义 Java、数据目录。
@@ -25,7 +26,8 @@ MCL 是一个面向 Windows 10/11 x64 的单文件 Minecraft 启动器：界面�
 3. 进入「下载游戏」，选择一个版本（默认选中最新正式版）。
 4. 在底部选择「安装语言」（默认简体中文），点击「下载并安装」。
 5. 安装完成后会自动回到「启动游戏」页，点击「启动游戏」即可。
-6. 要进入正版服务器或 Realms：在「启动游戏」页点击「微软登录（正版联机）」，在浏览器打开的 `https://www.microsoft.com/link` 页面输入窗口中的 8 位代码并登录购买过 Minecraft: Java Edition 的微软账号；登录完成后玩家名称会自动切换为正版档案名称。
+6. 要进入正版服务器或 Realms：在「启动游戏」页点击「微软正版登录」，在浏览器打开的 `https://www.microsoft.com/link` 页面输入窗口中的 8 位代码并登录购买过 Minecraft: Java Edition 的微软账号；登录完成后玩家名称会自动切换为正版档案名称。
+7. 要用邮箱登录第三方认证服务器：点击「邮箱登录（外置）」，填写认证服务器地址（如 LittleSkin 的 `https://littleskin.cn/api/yggdrasil`）、邮箱/用户名和密码。该方式可进入使用同一认证服务器的服务器，属于 PCL 同类外置登录，不是 Mojang 正版登录。
 
 > 玩家名称是离线登录名称：1–16 个字符，不能包含空格。MCL 会使用 `OfflinePlayer:<name>` 生成与原版一致的离线 UUID。
 
@@ -54,7 +56,8 @@ MCL 是一个面向 Windows 10/11 x64 的单文件 Minecraft 启动器：界面�
 ### 正版登录、离线登录与联机
 
 - **离线登录**：只填写 1–16 位玩家名称，启动器用 `OfflinePlayer:<name>` 生成离线 UUID，访问令牌为 `0`。可以玩单人游戏、局域网联机，以及进入 `online-mode=false` 的离线服务器；**无法进入正版验证服务器与 Realms**。
-- **微软正版登录**：在启动页点击「微软登录（正版联机）」，在自动打开的 `https://www.microsoft.com/link` 页面输入窗口中显示的 8 位代码并登录购买过 Minecraft: Java Edition 的微软账号。登录成功后可进入正版 online-mode 服务器与 Realms，玩家名称和 UUID 使用正版档案，无需手动填写。
+- **微软正版登录**：在启动页点击「微软正版登录」，在自动打开的 `https://www.microsoft.com/link` 页面输入窗口中显示的 8 位代码并登录购买过 Minecraft: Java Edition 的微软账号。登录成功后可进入正版 online-mode 服务器与 Realms，玩家名称和 UUID 使用正版档案，无需手动填写。
+- **邮箱登录（外置认证）**：在启动页点击「邮箱登录（外置）」，填写认证服务器的 Yggdrasil API 根地址以及该服务器上的邮箱/用户名、密码。启动器会验证账号、读取角色名称和 UUID，并在启动时通过 `-javaagent:authlib-injector.jar=认证服务器地址` 加载外置认证；登录令牌保存在 `%APPDATA%\MCL\account-external.dat`（DPAPI 加密），密码不保存。认证服务器地址由服务器提供，例如 LittleSkin 使用 `https://littleskin.cn/api/yggdrasil`。这一方式可以进入使用同一认证服务器的服务器，但不是 Mojang 正版登录，进不了官方正版服务器与 Realms。
 - **版本范围不变**：仍然只列出和安装 Mojang 官方原版（vanilla）版本；Forge / Fabric / NeoForge / 整合包不会出现在版本列表中。正版登录只影响账号会话，不会引入任何第三方游戏版本。
 - **账号保存**：微软账号登录状态保存在 `%APPDATA%\MCL\account.dat`（DPAPI 加密）；退出登录会删除该文件。游戏启动日志会隐藏访问令牌。
 - **OAuth 客户端 ID**：默认使用开源 Prism Launcher 项目公开的 Microsoft OAuth 公共客户端 ID（`c36a9fb6-4f2a-41ff-90bd-ae7cc92031eb`）进行消费者设备代码流登录。该 ID 为公开客户端标识，不包含客户端密钥；MCL 不包含 Prism Launcher 的代码，也不代表 Prism Launcher 项目。
@@ -88,7 +91,7 @@ MCL 不内置、不镜像任何游戏文件；所有内容都在安装/启动时
 ## 当前范围
 
 - 只支持 **Mojang 官方原版（vanilla）**。带 `inheritsFrom` 的 Forge / Fabric / NeoForge / 整合包版本不会出现在列表中。
-- 图形界面支持微软正版登录与离线登录；命令行版本目前仍使用离线账号。
+- 图形界面支持微软正版登录、PCL 同类外置邮箱登录与离线登录；命令行版本目前仍使用离线账号。
 - 构建与发布目标为 Windows x64；其他平台未提供可执行文件。
 
 ## 命令行版本（可选，供验证与自动化）
@@ -156,6 +159,7 @@ dist/            发布目录（MCL.exe）
 - 安全扫描：2026-12-15 使用 Windows Defender 对最终 `dist\MCL.exe` 执行自定义扫描，扫描完成且没有新增任何威胁检测。
 - 键盘输入修复：为 26.3+ 版本自动添加 `--graphicsBackend vulkan`；参数测试确认 1.7.10、26.2 不添加，26.3、26.3-snapshot-9、26.4、26.4.1-rc-1 添加。启动后会尝试把游戏窗口切到前台并最小化启动器。
 - 微软登录基础设施：设备代码请求、账号 DPAPI 加密保存/读取、在线启动参数（`msa`、XUID、clientId、访问令牌）以及启动日志令牌脱敏均已通过本地测试；实际微软账号的浏览器授权需要真实账号完成。
+- 外置邮箱登录：使用本地模拟 Yggdrasil 服务器验证了 `/api/yggdrasil` 自动补全、登录、校验、错误密码提示、账号 DPAPI 保存；authlib-injector 已从官方发布源下载并通过 SHA-256 校验，启动参数中已确认包含 `-javaagent:<jar>=<认证服务器>`。真实账号登录需要用户自己的认证服务器账号。
 
 ---
 

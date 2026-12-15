@@ -18,6 +18,14 @@ MCL Minecraft 启动器
   购买过 Minecraft: Java Edition 的微软账号。登录成功后可正常进入正版服务器。
 - 版本列表仍然只有 Mojang 官方原版（vanilla），不包含 Forge/Fabric 等第三方版本。
 
+邮箱登录（外置认证，PCL 同类）：
+- 在「启动游戏」页点击「邮箱登录（外置）」。
+- 认证服务器填服务器提供的 Yggdrasil API 地址，例如 LittleSkin：
+  https://littleskin.cn/api/yggdrasil
+- 填入该认证服务器上的邮箱/用户名和密码即可登录；启动器会下载 authlib-injector。
+- 可进入使用同一认证服务器的联机服务器；这不是微软正版登录，进不了官方
+  正版服务器与 Realms。密码不会保存。
+
 键盘 / 输入法：
 - Minecraft 26.3 及以上版本在 Windows 的 OpenGL 后端下可能把 WASD 等按键
   送进中文输入法，出现候选框。MCL 会自动为这些版本加上 Vulkan 渲染参数，

@@ -184,6 +184,7 @@ internal sealed class LaunchPage : UserControl
     private readonly Label _nameHint;
     private readonly Label _accountLabel;
     private readonly RoundButton _msLoginButton;
+    private readonly RoundButton _externalLoginButton;
     private readonly RoundButton _logoutButton;
     private readonly ModernSlider _memorySlider;
     private readonly Label _memoryValue;
@@ -207,6 +208,7 @@ internal sealed class LaunchPage : UserControl
     private string _gameDir = "";
     private string _offlineUsername = "Player";
     private string? _onlineName;
+    private string? _accountKind;
 
     public event Action? StartRequested;
     public event Action? DownloadRequested;
@@ -215,6 +217,7 @@ internal sealed class LaunchPage : UserControl
     public event Action<string?>? VersionSelectionChanged;
     public event Action? UsernameChanged;
     public event Action? MicrosoftLoginRequested;
+    public event Action? ExternalLoginRequested;
     public event Action? LogoutRequested;
 
     public string Username => IsOnline ? _onlineName! : _nameBox.Text.Trim();
@@ -394,8 +397,17 @@ internal sealed class LaunchPage : UserControl
         _msLoginButton = new RoundButton
         {
             Kind = ButtonKind.Secondary,
-            Text = "微软登录（正版联机）",
-            Size = new Size(188, 36),
+            Text = "微软正版登录",
+            Size = new Size(146, 36),
+            BackColor = Theme.Surface,
+            Font = Theme.F(9f, FontStyle.Bold),
+            Margin = new Padding(0, 0, 8, 0)
+        };
+        _externalLoginButton = new RoundButton
+        {
+            Kind = ButtonKind.Secondary,
+            Text = "邮箱登录（外置）",
+            Size = new Size(146, 36),
             BackColor = Theme.Surface,
             Font = Theme.F(9f, FontStyle.Bold),
             Margin = new Padding(0, 0, 8, 0)
@@ -403,15 +415,17 @@ internal sealed class LaunchPage : UserControl
         _logoutButton = new RoundButton
         {
             Kind = ButtonKind.Ghost,
-            Text = "退出正版账号",
-            Size = new Size(116, 36),
+            Text = "退出登录",
+            Size = new Size(104, 36),
             BackColor = Theme.Surface,
             Font = Theme.F(9f),
             Margin = new Padding(0),
             Visible = false
         };
+        _externalLoginButton.Click += (s, e) => ExternalLoginRequested?.Invoke();
         _msLoginButton.Click += (s, e) => MicrosoftLoginRequested?.Invoke();
         _logoutButton.Click += (s, e) => LogoutRequested?.Invoke();
+        accountButtons.Controls.Add(_externalLoginButton);
         accountButtons.Controls.Add(_msLoginButton);
         accountButtons.Controls.Add(_logoutButton);
         accountPanel.Controls.Add(accountButtons, 0, 1);
@@ -499,9 +513,10 @@ internal sealed class LaunchPage : UserControl
         UpdateAccountUi();
     }
 
-    public void SetAccount(string? microsoftName)
+    public void SetAccount(string? name, string? accountKind = null)
     {
-        _onlineName = string.IsNullOrWhiteSpace(microsoftName) ? null : microsoftName.Trim();
+        _onlineName = string.IsNullOrWhiteSpace(name) ? null : name.Trim();
+        _accountKind = IsOnline ? (string.IsNullOrWhiteSpace(accountKind) ? "microsoft" : accountKind) : null;
         _nameBox.Text = IsOnline ? _onlineName! : _offlineUsername;
         UpdateAccountUi();
         UsernameChanged?.Invoke();
@@ -510,17 +525,24 @@ internal sealed class LaunchPage : UserControl
     private void UpdateAccountUi()
     {
         bool online = IsOnline;
+        bool external = online && string.Equals(_accountKind, "external", StringComparison.OrdinalIgnoreCase);
         _nameBox.ReadOnly = online;
         _nameBox.Enabled = !_busy && !online;
         _nameHint.Text = online
-            ? "已登录微软正版账号；启动时使用正版档案名称与联机会话。"
+            ? (external
+                ? "已登录外置认证账号；启动时通过 authlib-injector 使用该认证服务器的联机会话。"
+                : "已登录微软正版账号；启动时使用正版档案名称与联机会话。")
             : "1–16 个字符，不能包含空格；启动时生成对应的离线 UUID。";
         _accountLabel.Text = online
-            ? $"正版账号：{_onlineName} · 可进入正版服务器"
+            ? (external
+                ? $"外置账号：{_onlineName} · 可进入同一认证服务器的联机"
+                : $"正版账号：{_onlineName} · 可进入正版服务器")
             : $"离线账号：{_offlineUsername} · 只能单人游戏 / 离线服务器";
-        _msLoginButton.Text = online ? "切换微软账号" : "微软登录（正版联机）";
+        _externalLoginButton.Text = external ? "切换外置账号" : "邮箱登录（外置）";
+        _msLoginButton.Text = online && !external ? "切换微软账号" : "微软正版登录";
         _logoutButton.Visible = online;
         _msLoginButton.Enabled = !_busy && !_running;
+        _externalLoginButton.Enabled = !_busy && !_running;
         _logoutButton.Enabled = !_busy && !_running;
     }
 

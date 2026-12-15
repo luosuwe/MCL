@@ -152,4 +152,6 @@ public sealed class LaunchAccount
     public string ClientId { get; set; } = "0";
     public string UserProperties { get; set; } = "{}";
     public bool Online { get; set; }
+    public string AuthlibAgentPath { get; set; } = "";
+    public string AuthServerUrl { get; set; } = "";
 }

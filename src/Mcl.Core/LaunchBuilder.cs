@@ -139,6 +139,12 @@ public static class LaunchBuilder
         int memory = Math.Clamp(memoryMB, 256, 262144);
         args.Add("-Xms" + Math.Min(512, memory) + "M");
         args.Add("-Xmx" + memory + "M");
+        if (!string.IsNullOrWhiteSpace(account.AuthlibAgentPath) &&
+            !string.IsNullOrWhiteSpace(account.AuthServerUrl))
+        {
+            // PCL-style third-party authentication (authlib-injector).
+            args.Add("-javaagent:" + account.AuthlibAgentPath + "=" + account.AuthServerUrl);
+        }
 
         if (!string.IsNullOrWhiteSpace(v.LoggingConfigId))
         {
