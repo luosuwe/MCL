@@ -47,6 +47,8 @@ MCL Minecraft 启动器
   NeoForge、Forge 元数据并自动准备对应加载器。整合包暂未支持一键安装。
 - 加载器支持 Fabric、Quilt、NeoForge、Forge；当前版本没有对应文件的模组会在安装时
   给出提示。所有模组放在当前模组目录，切换不同版本时注意兼容性。
+- 如果模组尚未声明当前 Minecraft 版本，MCL 会安装其最新可用文件，并放宽模组元数据
+  中的 Minecraft 版本限制以尝试加载；跨版本模组仍可能因内部 API 不兼容而启动失败。
 
 键盘 / 输入法：
 - Minecraft 26.3 及以上版本在 Windows 的 OpenGL 后端下可能把 WASD 等按键

@@ -811,6 +811,11 @@ internal sealed class MainForm : Form
                 installProgress, CancellationToken.None);
             bool recorded = ModInstallStore.Record(modsDir, result.Items);
             string summary = $"已安装「{hit.Title}」：{result.Items.Count} 个文件（含必需依赖，加载器：{LoaderService.DisplayName(loader)}）。重启 {loaderTarget.Id} 后生效。";
+            if (result.UsedFallbackVersion)
+            {
+                summary += $" 注意：该模组没有声明支持 Minecraft {mcVersion}，已安装其最新可用的 {LoaderService.DisplayName(loader)} 文件。";
+                _log.Write($"模组 {hit.Title} 没有 Minecraft {mcVersion} 的标记，已强制安装最新 {loader} 版本，启动时可能被加载器拒绝。", "WARN");
+            }
             _modsPage.SetExternalBusy(false);
             _modsPage.FinishInstall(hit.ProjectId, true, summary);
             var installedIds = new HashSet<string>(ModInstallStore.LoadProjectIds(modsDir), StringComparer.OrdinalIgnoreCase);
@@ -1584,7 +1589,7 @@ internal sealed class MainForm : Form
             }
             SetStage("正在启动游戏…");
             var plan = LaunchBuilder.Build(details, _config.GameDirectory, installed.Directory, installed.JarPath,
-                java.JavaExecutable, "1.0.9", launchAccount, _config.MemoryMB,
+                java.JavaExecutable, "1.0.10", launchAccount, _config.MemoryMB,
                 string.Equals(installed.Loader, "fabric", StringComparison.OrdinalIgnoreCase)
                     ? GetModsDirectory()
                     : null);

@@ -102,6 +102,7 @@ public sealed class ModrinthInstallItem
 public sealed class ModrinthInstallResult
 {
     public List<ModrinthInstallItem> Items { get; set; } = new();
+    public bool UsedFallbackVersion { get; set; }
     public List<string> Files => Items.Select(i => i.FileName).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
 }
 
@@ -220,17 +221,44 @@ public sealed class ModrinthService
     public async Task<string?> FindCompatibleLoaderAsync(string projectId, string gameVersion,
         IEnumerable<string> preferredLoaders, CancellationToken ct = default)
     {
-        foreach (string loader in preferredLoaders
+        var loaders = preferredLoaders
                      .Where(l => !string.IsNullOrWhiteSpace(l))
                      .Select(l => l.Trim().ToLowerInvariant())
-                     .Distinct(StringComparer.OrdinalIgnoreCase))
+                     .Distinct(StringComparer.OrdinalIgnoreCase)
+                     .Where(l => l is "fabric" or "quilt" or "neoforge" or "forge")
+                     .ToList();
+        foreach (string loader in loaders)
         {
-            string? normalized = loader is "fabric" or "quilt" or "neoforge" or "forge" ? loader : null;
-            if (normalized == null) continue;
-            var version = await GetLatestCompatibleVersionAsync(projectId, gameVersion, normalized, ct).ConfigureAwait(false);
-            if (version != null) return normalized;
+            var version = await GetLatestCompatibleVersionAsync(projectId, gameVersion, loader, ct).ConfigureAwait(false);
+            if (version != null) return loader;
         }
+        // The user's mod library is meant to install any mod, so if no file
+        // declares the selected Minecraft version, choose a loader that has
+        // any published file and let the installer fall back to its latest file.
+        foreach (string loader in loaders)
+            if (await GetLatestVersionForLoaderAsync(projectId, loader, ct).ConfigureAwait(false) != null)
+                return loader;
         return null;
+    }
+
+    public async Task<ModrinthVersionInfo?> GetLatestVersionForLoaderAsync(string projectId, string loader,
+        CancellationToken ct = default)
+    {
+        string loaders = Uri.EscapeDataString(JsonSerializer.Serialize(new[] { loader }));
+        string url = $"{ApiRoot}/project/{Uri.EscapeDataString(projectId)}/version?loaders={loaders}";
+        string text = await GetTextAsync(url, ct).ConfigureAwait(false);
+        using var doc = JsonDocument.Parse(text);
+        if (doc.RootElement.ValueKind != JsonValueKind.Array) return null;
+        var versionsList = new List<ModrinthVersionInfo>();
+        foreach (var item in doc.RootElement.EnumerateArray())
+        {
+            var v = ParseVersion(item);
+            if (v.Files.Count == 0) continue;
+            if (v.Loaders.Count > 0 && !v.Loaders.Any(l => string.Equals(l, loader, StringComparison.OrdinalIgnoreCase)))
+                continue;
+            versionsList.Add(v);
+        }
+        return versionsList.OrderByDescending(v => v.DatePublished, StringComparer.Ordinal).FirstOrDefault();
     }
 
     /// <summary>Looks up a locally downloaded mod file by SHA-1 on Modrinth.</summary>
@@ -265,7 +293,12 @@ public sealed class ModrinthService
         return v;
     }
 
-    private sealed record ResolvedFile(ModrinthVersionInfo Version, ModrinthFile File);
+    private sealed record ResolvedFile(ModrinthVersionInfo Version, ModrinthFile File, bool CompatibilityOverride = false);
+
+    private sealed class ResolveState
+    {
+        public bool UsedFallback;
+    }
 
     /// <summary>
     /// Resolve and download a mod plus all required dependencies into modsDir,
@@ -277,7 +310,9 @@ public sealed class ModrinthService
         Directory.CreateDirectory(modsDir);
         var resolved = new List<ResolvedFile>();
         var visited = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        await ResolveRecursiveAsync(projectId, null, gameVersion, loader, resolved, visited, 0, ct).ConfigureAwait(false);
+        var state = new ResolveState();
+        await ResolveRecursiveAsync(projectId, null, gameVersion, loader, resolved, visited, state, 0, ct)
+            .ConfigureAwait(false);
         long totalBytes = resolved.Sum(r => Math.Max(0, r.File.Size));
         long doneBytes = 0;
         int filesDone = 0;
@@ -300,7 +335,7 @@ public sealed class ModrinthService
             });
         }
 
-        var result = new ModrinthInstallResult();
+        var result = new ModrinthInstallResult { UsedFallbackVersion = state.UsedFallback };
         Report(currentFile, true);
         foreach (var item in resolved)
         {
@@ -327,6 +362,18 @@ public sealed class ModrinthService
                 filesDone++;
                 _log?.Write($"模组已安装：{item.Version.Name} → {fileName}");
             }
+            if (item.CompatibilityOverride)
+            {
+                try
+                {
+                    if (ModCompatibilityPatch.AllowGameVersion(target, loader, gameVersion))
+                        _log?.Write($"已放宽 {fileName} 的 Minecraft 版本声明以尝试在 {gameVersion} 上加载。", "WARN");
+                }
+                catch (Exception ex)
+                {
+                    _log?.Write($"放宽 {fileName} 的版本声明时出错：{ex.Message}", "WARN");
+                }
+            }
             result.Items.Add(new ModrinthInstallItem
             {
                 ProjectId = item.Version.ProjectId,
@@ -339,7 +386,7 @@ public sealed class ModrinthService
     }
 
     private async Task ResolveRecursiveAsync(string? projectId, string? versionId, string gameVersion, string loader,
-        List<ResolvedFile> resolved, HashSet<string> visited, int depth, CancellationToken ct)
+        List<ResolvedFile> resolved, HashSet<string> visited, ResolveState state, int depth, CancellationToken ct)
     {
         if (depth > 10) throw new ModrinthException("模组依赖层级过深，已停止自动安装。");
         ModrinthVersionInfo? version;
@@ -347,22 +394,36 @@ public sealed class ModrinthService
             version = await GetVersionByIdAsync(versionId!, ct).ConfigureAwait(false);
         else
             version = await GetLatestCompatibleVersionAsync(projectId!, gameVersion, loader, ct).ConfigureAwait(false);
+        bool compatibilityOverride = false;
         if (version == null)
-            throw new ModrinthException("该模组没有适用于 Minecraft " + gameVersion + " / " + loader + " 的文件。");
+        {
+            if (!string.IsNullOrEmpty(projectId))
+            {
+                version = await GetLatestVersionForLoaderAsync(projectId!, loader, ct).ConfigureAwait(false);
+                if (version != null)
+                {
+                    state.UsedFallback = true;
+                    compatibilityOverride = true;
+                    _log?.Write($"模组 {version.Name} 未声明支持 Minecraft {gameVersion}，已按最新 {loader} 版本强制安装。", "WARN");
+                }
+            }
+            if (version == null)
+                throw new ModrinthException("该模组没有适用于 Minecraft " + gameVersion + " / " + loader + " 的文件。");
+        }
 
         string key = !string.IsNullOrEmpty(version.ProjectId) ? version.ProjectId : projectId ?? version.Id;
         if (!visited.Add(key)) return;
         var file = version.Files.FirstOrDefault(f => f.Primary) ??
                    version.Files.FirstOrDefault(f => !string.IsNullOrWhiteSpace(f.Url));
         if (file == null) throw new ModrinthException("模组版本没有可下载的文件。");
-        resolved.Add(new ResolvedFile(version, file));
+        resolved.Add(new ResolvedFile(version, file, compatibilityOverride));
 
         foreach (var dep in version.Dependencies)
         {
             if (!string.Equals(dep.DependencyType, "required", StringComparison.OrdinalIgnoreCase)) continue;
             if (string.IsNullOrEmpty(dep.VersionId) && string.IsNullOrEmpty(dep.ProjectId)) continue;
             await ResolveRecursiveAsync(dep.ProjectId, dep.VersionId, gameVersion, loader, resolved, visited,
-                depth + 1, ct).ConfigureAwait(false);
+                state, depth + 1, ct).ConfigureAwait(false);
         }
     }
 
