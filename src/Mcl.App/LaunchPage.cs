@@ -183,9 +183,6 @@ internal sealed class LaunchPage : UserControl
     private readonly RoundedTextBox _nameBox;
     private readonly Label _nameHint;
     private readonly Label _accountLabel;
-    private readonly RoundButton _msLoginButton;
-    private readonly RoundButton _externalLoginButton;
-    private readonly RoundButton _logoutButton;
     private readonly ModernSlider _memorySlider;
     private readonly Label _memoryValue;
     private readonly Label _memoryHint;
@@ -216,9 +213,6 @@ internal sealed class LaunchPage : UserControl
     public event Action? RefreshRequested;
     public event Action<string?>? VersionSelectionChanged;
     public event Action? UsernameChanged;
-    public event Action? MicrosoftLoginRequested;
-    public event Action? ExternalLoginRequested;
-    public event Action? LogoutRequested;
 
     public string Username => IsOnline ? _onlineName! : _nameBox.Text.Trim();
     public string OfflineUsername => _offlineUsername;
@@ -377,58 +371,14 @@ internal sealed class LaunchPage : UserControl
             Dock = DockStyle.Fill,
             BackColor = Theme.Surface,
             ColumnCount = 1,
-            RowCount = 2,
+            RowCount = 1,
             Margin = new Padding(0, 12, 0, 0),
             Padding = new Padding(0)
         };
         accountPanel.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
         accountPanel.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-        accountPanel.RowStyles.Add(new RowStyle(SizeType.Absolute, 44));
         _accountLabel = UiKit.Label("账号：离线模式", Theme.F(9f), Theme.Muted, Theme.Surface, maxWidth: true);
         accountPanel.Controls.Add(_accountLabel, 0, 0);
-        var accountButtons = new FlowLayoutPanel
-        {
-            Dock = DockStyle.Fill,
-            BackColor = Theme.Surface,
-            FlowDirection = FlowDirection.LeftToRight,
-            WrapContents = false,
-            Margin = new Padding(0, 4, 0, 0)
-        };
-        _msLoginButton = new RoundButton
-        {
-            Kind = ButtonKind.Secondary,
-            Text = "微软正版登录",
-            Size = new Size(146, 36),
-            BackColor = Theme.Surface,
-            Font = Theme.F(9f, FontStyle.Bold),
-            Margin = new Padding(0, 0, 8, 0)
-        };
-        _externalLoginButton = new RoundButton
-        {
-            Kind = ButtonKind.Secondary,
-            Text = "邮箱登录（外置）",
-            Size = new Size(146, 36),
-            BackColor = Theme.Surface,
-            Font = Theme.F(9f, FontStyle.Bold),
-            Margin = new Padding(0, 0, 8, 0)
-        };
-        _logoutButton = new RoundButton
-        {
-            Kind = ButtonKind.Ghost,
-            Text = "退出登录",
-            Size = new Size(104, 36),
-            BackColor = Theme.Surface,
-            Font = Theme.F(9f),
-            Margin = new Padding(0),
-            Visible = false
-        };
-        _externalLoginButton.Click += (s, e) => ExternalLoginRequested?.Invoke();
-        _msLoginButton.Click += (s, e) => MicrosoftLoginRequested?.Invoke();
-        _logoutButton.Click += (s, e) => LogoutRequested?.Invoke();
-        accountButtons.Controls.Add(_externalLoginButton);
-        accountButtons.Controls.Add(_msLoginButton);
-        accountButtons.Controls.Add(_logoutButton);
-        accountPanel.Controls.Add(accountButtons, 0, 1);
         left.Controls.Add(accountPanel, 0, 12);
 
         // Right: runtime info
@@ -538,12 +488,6 @@ internal sealed class LaunchPage : UserControl
                 ? $"外置账号：{_onlineName} · 可进入同一认证服务器的联机"
                 : $"正版账号：{_onlineName} · 可进入正版服务器")
             : $"离线账号：{_offlineUsername} · 只能单人游戏 / 离线服务器";
-        _externalLoginButton.Text = external ? "切换外置账号" : "邮箱登录（外置）";
-        _msLoginButton.Text = online && !external ? "切换微软账号" : "微软正版登录";
-        _logoutButton.Visible = online;
-        _msLoginButton.Enabled = !_busy && !_running;
-        _externalLoginButton.Enabled = !_busy && !_running;
-        _logoutButton.Enabled = !_busy && !_running;
     }
 
     private void UpdateMemoryLabel()

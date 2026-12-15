@@ -9,7 +9,7 @@
     <AssemblyName>MCL</AssemblyName>
     <RootNamespace>Mcl.App</RootNamespace>
     <ApplicationIcon>..\..\assets\app.ico</ApplicationIcon>
-    <Version>1.0.7</Version>
+    <Version>1.0.8</Version>
     <Product>MCL</Product>
     <AssemblyTitle>MCL - Minecraft Launcher</AssemblyTitle>
     <Description>独立、单文件的 Minecraft 官方原版下载与启动器</Description>

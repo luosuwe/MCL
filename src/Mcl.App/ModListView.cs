@@ -49,6 +49,7 @@ internal sealed class ModListView : Control
     private bool _installEnabled = true;
     private bool _loadingMoreRequested;
     private string? _installingProject;
+    private string? _removingProject;
     private string _emptyText = "输入关键词搜索，或直接查看热门 Fabric 模组。";
 
     public event Action<ModrinthSearchHit>? InstallRequested;
@@ -101,6 +102,7 @@ internal sealed class ModListView : Control
     {
         _installed.Clear();
         _installingProject = null;
+        _removingProject = null;
         Invalidate();
     }
 
@@ -181,6 +183,12 @@ internal sealed class ModListView : Control
     public void SetInstalling(string? projectId)
     {
         _installingProject = projectId;
+        Invalidate();
+    }
+
+    public void SetRemoving(string? projectId)
+    {
+        _removingProject = projectId;
         Invalidate();
     }
 
@@ -306,15 +314,13 @@ internal sealed class ModListView : Control
                     ? 1f
                     : (float)Math.Clamp((now - item.AddedAt - item.DelayMs) / (double)EntranceDurationMs, 0, 1);
                 float eased = 1f - (float)Math.Pow(1 - progress, 3);
-                float slide = (1 - eased) * 36f;
-                float scale = 0.92f + 0.08f * eased;
+                float slide = (1 - eased) * 16f;
                 var state = g.Save();
                 if (progress < 1f)
                 {
                     float cx = rect.Left + rect.Width / 2f;
                     float cy = rect.Top + rect.Height / 2f;
                     g.TranslateTransform(cx + slide, cy);
-                    g.ScaleTransform(scale, scale);
                     g.TranslateTransform(-cx, -cy);
                 }
                 DrawCard(g, rect, item, i);
@@ -370,16 +376,8 @@ internal sealed class ModListView : Control
         float textLeft = rect.Left + 80;
         float textWidth = Math.Max(80, rect.Right - 14 - buttonWidth - 16 - textLeft);
         bool installed = _installed.Contains(hit.ProjectId);
-        float titleWidth = installed ? Math.Max(40, textWidth - 62) : textWidth;
         Theme.DrawText(g, hit.Title, _titleFont, Theme.Text,
-            new RectangleF(textLeft, rect.Top + 10, titleWidth, 24));
-        if (installed)
-        {
-            var badge = new RectangleF(textLeft + titleWidth + 6, rect.Top + 13, 52, 19);
-            Theme.FillRound(g, badge, 7, Color.FromArgb(27, 61, 43));
-            Theme.DrawText(g, "已安装", _metaFont, Color.FromArgb(134, 239, 172), badge,
-                StringAlignment.Center, StringAlignment.Center);
-        }
+            new RectangleF(textLeft, rect.Top + 10, textWidth, 24));
         Theme.DrawText(g, $"作者：{hit.Author} · 下载 {FormatCount(hit.Downloads)}", _metaFont, Theme.Faint,
             new RectangleF(textLeft, rect.Top + 34, textWidth, 18));
         Theme.DrawText(g, hit.Description, _descFont, Theme.Muted,
@@ -387,15 +385,22 @@ internal sealed class ModListView : Control
 
         var buttonRect = InstallRect(index);
         bool installing = string.Equals(_installingProject, hit.ProjectId, StringComparison.OrdinalIgnoreCase);
-        bool anyInstalling = !string.IsNullOrEmpty(_installingProject);
-        bool buttonHover = index == _hoverInstallIndex && !anyInstalling && _installEnabled;
+        bool removing = string.Equals(_removingProject, hit.ProjectId, StringComparison.OrdinalIgnoreCase);
+        bool anyBusy = !string.IsNullOrEmpty(_installingProject) || !string.IsNullOrEmpty(_removingProject);
+        bool buttonHover = index == _hoverInstallIndex && !anyBusy && _installEnabled;
         Color buttonFill;
         Color buttonFore;
         Color buttonBorder = Color.Transparent;
         string buttonText;
-        if (installed)
+        if (removing)
         {
-            bool canAct = _installEnabled && !anyInstalling;
+            buttonFill = Theme.AccentSoft;
+            buttonFore = Theme.AccentHover;
+            buttonText = "卸载中…";
+        }
+        else if (installed)
+        {
+            bool canAct = _installEnabled && !anyBusy;
             buttonFill = canAct && buttonHover ? Color.FromArgb(76, 31, 40) : Theme.Surface2;
             buttonFore = canAct ? Color.FromArgb(252, 165, 165) : Theme.Faint;
             buttonBorder = Color.FromArgb(92, 43, 53);
@@ -407,7 +412,7 @@ internal sealed class ModListView : Control
             buttonFore = Theme.AccentHover;
             buttonText = "安装中…";
         }
-        else if (!_installEnabled || anyInstalling)
+        else if (!_installEnabled || anyBusy)
         {
             buttonFill = Theme.Surface3;
             buttonFore = Theme.Faint;
@@ -547,7 +552,8 @@ internal sealed class ModListView : Control
         if (index >= 0 && InstallRect(index).Contains(e.Location))
         {
             var hit = _items[index].Hit;
-            bool canAct = _installEnabled && string.IsNullOrEmpty(_installingProject);
+            bool canAct = _installEnabled && string.IsNullOrEmpty(_installingProject) &&
+                          string.IsNullOrEmpty(_removingProject);
             if (canAct) _pressedInstallIndex = index;
         }
         Invalidate();
@@ -570,7 +576,8 @@ internal sealed class ModListView : Control
                 if (pressed < _items.Count && InstallRect(pressed).Contains(e.Location))
                 {
                     var hit = _items[pressed].Hit;
-                    bool canAct = _installEnabled && string.IsNullOrEmpty(_installingProject);
+                    bool canAct = _installEnabled && string.IsNullOrEmpty(_installingProject) &&
+                                  string.IsNullOrEmpty(_removingProject);
                     if (canAct)
                     {
                         if (_installed.Contains(hit.ProjectId)) UninstallRequested?.Invoke(hit);

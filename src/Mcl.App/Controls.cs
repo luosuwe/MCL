@@ -143,8 +143,8 @@ internal sealed class RoundButton : Button
                 border = Color.FromArgb(92, 43, 53);
                 break;
             case ButtonKind.Nav:
-                // Menu buttons only grow on hover; no color flash/background change.
-                bg = _selected ? Theme.Accent : Color.Transparent;
+                // The pill grows smoothly on hover; text stays crisp and unscaled.
+                bg = _selected ? Theme.Accent : Blend(Color.Transparent, Theme.Surface2, _hoverAmount);
                 fg = _selected ? Color.White : Theme.Muted;
                 break;
             default: // Ghost
@@ -153,8 +153,8 @@ internal sealed class RoundButton : Button
                 break;
         }
 
-        float navScale = Kind == ButtonKind.Nav ? 1f + 0.045f * _hoverAmount : 1f;
-        var visualState = g.Save();
+        float navScale = Kind == ButtonKind.Nav ? 1f + 0.06f * _hoverAmount : 1f;
+        var bgState = g.Save();
         if (navScale > 1.0005f)
         {
             g.TranslateTransform(Width / 2f, Height / 2f);
@@ -163,7 +163,7 @@ internal sealed class RoundButton : Button
         }
 
         var rect = Kind == ButtonKind.Nav
-            ? new RectangleF(4f, 2f, Math.Max(0, Width - 8f), Math.Max(0, Height - 4f))
+            ? new RectangleF(5f, 2f, Math.Max(0, Width - 10f), Math.Max(0, Height - 4f))
             : new RectangleF(0.5f, 0.5f, Math.Max(0, Width - 1), Math.Max(0, Height - 1));
         if (bg.A > 0)
         {
@@ -177,6 +177,7 @@ internal sealed class RoundButton : Button
             using var pen = new Pen(border, 1f);
             g.DrawPath(pen, path);
         }
+        g.Restore(bgState);
 
         if (!string.IsNullOrEmpty(Icon))
         {
@@ -188,7 +189,6 @@ internal sealed class RoundButton : Button
         {
             Theme.DrawText(g, Text, Font, fg, new RectangleF(8, 0, Math.Max(0, Width - 16), Height), StringAlignment.Center, StringAlignment.Center);
         }
-        g.Restore(visualState);
     }
 
     protected override void OnMouseEnter(EventArgs e)

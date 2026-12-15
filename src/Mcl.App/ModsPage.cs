@@ -21,6 +21,7 @@ internal sealed class ModsPage : UserControl
     private bool _hasSelection;
     private bool _searchBusy;
     private bool _installing;
+    private bool _uninstallActive;
     private bool _externalBusy;
     private int _offset;
     private bool _hasMore;
@@ -63,7 +64,7 @@ internal sealed class ModsPage : UserControl
         root.RowStyles.Add(new RowStyle(SizeType.Absolute, 40));
         Controls.Add(root);
 
-        root.Controls.Add(UiKit.MakeHeader("模组库", "搜索 Modrinth 模组，一键下载到 Fabric 的 mods 文件夹"), 0, 0);
+        root.Controls.Add(UiKit.MakeHeader("模组库", "浏览 Modrinth 全部模组 · 一键下载并管理模组"), 0, 0);
 
         var searchRow = new TableLayoutPanel
         {
@@ -255,13 +256,13 @@ internal sealed class ModsPage : UserControl
         }
         else if (isFabric)
         {
-            _list.SetEmptyText("输入关键词搜索，或直接查看热门 Fabric 模组。");
-            if (changed) _statusLabel.Text = "下滑自动加载热门模组，双击模组查看详情。";
+            _list.SetEmptyText("输入关键词搜索，或直接浏览 Modrinth 全部模组。");
+            if (changed) _statusLabel.Text = "下滑自动加载全部模组，双击模组查看详情。";
         }
         else
         {
-            _list.SetEmptyText("搜索并安装模组时，MCL 会自动为当前官方版本安装 Fabric。");
-            if (changed) _statusLabel.Text = "搜索并安装模组时会自动创建 Fabric 实例。";
+            _list.SetEmptyText("浏览 Modrinth 全部模组；安装时会为当前官方版本创建 Fabric 并解析可用文件。");
+            if (changed) _statusLabel.Text = "浏览全部模组；安装时自动创建 Fabric。";
         }
         UpdateControls();
     }
@@ -381,6 +382,37 @@ internal sealed class ModsPage : UserControl
     {
         _progressBar.Visible = false;
         _progressBar.IsIndeterminate = false;
+    }
+
+    public void BeginUninstall(string projectId, string title)
+    {
+        _uninstallActive = true;
+        _list.SetRemoving(projectId);
+        _progressBar.Visible = true;
+        _progressBar.IsIndeterminate = true;
+        _progressBar.Value = 0;
+        _statusLabel.Text = $"正在卸载「{title}」…";
+    }
+
+    public void SetUninstallProgress(ModUninstallProgress progress)
+    {
+        if (!_uninstallActive) return;
+        _progressBar.IsIndeterminate = false;
+        _progressBar.Value = progress.FilesTotal > 0
+            ? Math.Clamp(progress.FilesDone / (double)progress.FilesTotal, 0, 1)
+            : 0;
+        string file = string.IsNullOrWhiteSpace(progress.CurrentFile) ? "" : " · " + progress.CurrentFile;
+        _statusLabel.Text = $"正在卸载模组文件（{progress.FilesDone}/{progress.FilesTotal}）{file}";
+    }
+
+    public void FinishUninstall(string message)
+    {
+        _uninstallActive = false;
+        _list.SetRemoving(null);
+        _progressBar.Visible = true;
+        _progressBar.IsIndeterminate = false;
+        _progressBar.Value = 1;
+        _statusLabel.Text = message;
     }
 
     public void SetExternalBusy(bool busy)

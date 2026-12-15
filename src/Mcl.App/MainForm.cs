@@ -74,6 +74,7 @@ internal sealed class MainForm : Form
     private Label _brand = null!;
     private Label _brandSub = null!;
     private RoundedPanel _accountCard = null!;
+    private RoundButton _accountButton = null!;
     private AvatarControl _avatar = null!;
     private Label _accountName = null!;
     private Label _accountMode = null!;
@@ -118,9 +119,6 @@ internal sealed class MainForm : Form
     private bool _modsInstallBusy;
     private string _modsLoadedKey = "";
     private CancellationTokenSource? _modsSearchCts;
-    private readonly System.Windows.Forms.Timer _pageTransitionTimer = new() { Interval = 15 };
-    private PictureBox? _pageTransitionOverlay;
-    private long _pageTransitionStart;
     private Point _gripStartMouse;
     private Size _gripStartSize;
 
@@ -136,7 +134,6 @@ internal sealed class MainForm : Form
         _injector = new AuthlibInjectorService(_log);
         _fabricService = new FabricService(_log);
         _modrinth = new ModrinthService(_log);
-        _pageTransitionTimer.Tick += (s, e) => StepPageTransition();
 
         AutoScaleMode = AutoScaleMode.Dpi;
         AutoScaleDimensions = new SizeF(96F, 96F);
@@ -419,7 +416,7 @@ internal sealed class MainForm : Form
 
         _accountCard = new RoundedPanel
         {
-            Size = new Size(176, 140),
+            Size = new Size(176, 194),
             Location = new Point(14, 500),
             BackColor = Theme.Sidebar,
             FillColor = Theme.Surface,
@@ -482,6 +479,16 @@ internal sealed class MainForm : Form
             Text = "Mojang 官方原版",
             UseMnemonic = false
         };
+        _accountButton = new RoundButton
+        {
+            Kind = ButtonKind.Secondary,
+            Text = "登录账号",
+            Location = new Point(14, 146),
+            Size = new Size(148, 34),
+            BackColor = Theme.Surface,
+            Font = Theme.F(8.5f, FontStyle.Bold)
+        };
+        _accountButton.Click += (s, e) => OpenAccountPanel();
         _accountCard.Controls.Add(_avatar);
         _accountCard.Controls.Add(_accountName);
         _accountCard.Controls.Add(_accountMode);
@@ -489,6 +496,7 @@ internal sealed class MainForm : Form
         _accountCard.Controls.Add(versionCaption);
         _accountCard.Controls.Add(_accountVersion);
         _accountCard.Controls.Add(versionMeta);
+        _accountCard.Controls.Add(_accountButton);
         _sidebar.Controls.Add(_accountCard);
         _sidebar.Resize += (s, e) =>
         {
@@ -517,7 +525,6 @@ internal sealed class MainForm : Form
             page.Dock = DockStyle.Fill;
             _pageHost.Controls.Add(page);
         }
-        _pageHost.Resize += (s, e) => FinishPageTransition();
     }
 
     private void WireEvents()
@@ -532,9 +539,6 @@ internal sealed class MainForm : Form
         };
         _launchPage.VersionSelectionChanged += id => SelectVersionAndSync(id);
         _launchPage.UsernameChanged += () => UpdateSidebar();
-        _launchPage.MicrosoftLoginRequested += () => _ = MicrosoftLoginAsync();
-        _launchPage.ExternalLoginRequested += () => _ = ExternalLoginAsync();
-        _launchPage.LogoutRequested += LogoutAccount;
 
         _downloadPage.InstallRequested += entry => _ = InstallVersionAsync(entry);
         _downloadPage.RefreshRequested += () => _ = LoadManifestAsync(force: true);
@@ -551,7 +555,7 @@ internal sealed class MainForm : Form
         _modsPage.InstallFabricRequested += () => _ = InstallFabricForSelectionAsync();
         _modsPage.OpenModsFolderRequested += OpenModsFolder;
         _modsPage.ChangeModsDirectoryRequested += ChangeModsDirectory;
-        _modsPage.UninstallRequested += hit => UninstallMod(hit, true);
+        _modsPage.UninstallRequested += hit => _ = UninstallModAsync(hit, true);
 
         _versionsPage.SelectionChanged += id =>
         {
@@ -612,6 +616,8 @@ internal sealed class MainForm : Form
                 : "离线模式";
         _accountMode.ForeColor = _launchPage.IsOnline ? Theme.AccentHover : Theme.Muted;
         _accountVersion.Text = _selectedVersionId == null ? "未选择版本" : "Minecraft " + _selectedVersionId;
+        _accountButton.Text = _launchPage.IsOnline ? "账号管理" : "登录账号";
+        _accountButton.Enabled = !_busy && !_gameRunning && !_modsInstallBusy;
     }
 
     private void UpdateModsTarget()
@@ -842,7 +848,7 @@ internal sealed class MainForm : Form
         }
     }
 
-    private void UninstallMod(ModrinthSearchHit hit, bool ask)
+    private async Task UninstallModAsync(ModrinthSearchHit hit, bool ask)
     {
         if (_busy || _gameRunning || _modsInstallBusy)
         {
@@ -856,17 +862,41 @@ internal sealed class MainForm : Form
             if (answer != DialogResult.Yes) return;
         }
         string modsDir = GetModsDirectory();
-        var result = ModInstallStore.Uninstall(modsDir, hit.ProjectId);
-        _modsPage.SetInstalledProjects(ModInstallStore.LoadProjectIds(modsDir));
-        string message;
-        if (result.RemainingFiles.Count > 0)
-            message = $"卸载「{hit.Title}」没有完成：{result.RemainingFiles.Count} 个文件被占用，请关闭游戏窗口后再试。";
-        else if (result.RemovedFiles.Count > 0)
-            message = $"已卸载「{hit.Title}」：删除 {result.RemovedFiles.Count} 个文件。";
-        else
-            message = "没有找到该模组的安装记录或文件。";
-        _modsPage.SetStatus(message);
-        _log.Write(message, result.RemainingFiles.Count > 0 ? "WARN" : "INFO");
+        _modsInstallBusy = true;
+        _modsPage.SetExternalBusy(true);
+        _modsPage.BeginUninstall(hit.ProjectId, hit.Title);
+        var timer = Stopwatch.StartNew();
+        try
+        {
+            var progress = new Progress<ModUninstallProgress>(_modsPage.SetUninstallProgress);
+            var result = await Task.Run(() => ModInstallStore.Uninstall(modsDir, hit.ProjectId, progress));
+            int elapsed = (int)timer.ElapsedMilliseconds;
+            if (elapsed < 450) await Task.Delay(450 - elapsed);
+            _modsPage.SetInstalledProjects(ModInstallStore.LoadProjectIds(modsDir));
+            string message;
+            if (result.RemainingFiles.Count > 0)
+                message = $"卸载「{hit.Title}」没有完成：{result.RemainingFiles.Count} 个文件被占用，请关闭游戏窗口后再试。";
+            else if (result.RemovedFiles.Count > 0)
+                message = $"已卸载「{hit.Title}」：删除 {result.RemovedFiles.Count} 个文件。";
+            else
+                message = "没有找到该模组的安装记录或文件。";
+            _modsPage.FinishUninstall(message);
+            _log.Write(message, result.RemainingFiles.Count > 0 ? "WARN" : "INFO");
+            await Task.Delay(260);
+        }
+        catch (Exception ex)
+        {
+            _modsPage.SetInstalledProjects(ModInstallStore.LoadProjectIds(modsDir));
+            string message = "卸载模组失败：" + ex.Message;
+            _modsPage.FinishUninstall(message);
+            _log.Write(message, "ERROR");
+        }
+        finally
+        {
+            _modsInstallBusy = false;
+            _modsPage.SetExternalBusy(false);
+            _modsPage.EndProgress();
+        }
     }
 
     private void OpenModDetails(ModrinthSearchHit hit)
@@ -884,7 +914,7 @@ internal sealed class MainForm : Form
         }
         else if (dialog.UninstallRequested)
         {
-            UninstallMod(hit, false);
+            _ = UninstallModAsync(hit, false);
         }
     }
 
@@ -970,77 +1000,12 @@ internal sealed class MainForm : Form
             if (key == "mods") _ = EnsureModsLoadedAsync();
             return;
         }
-
-        FinishPageTransition();
-        Bitmap? snapshot = null;
-        if (!string.IsNullOrEmpty(_currentPage) &&
-            _pages.TryGetValue(_currentPage, out var oldPage) &&
-            oldPage.Visible && oldPage.Width > 0 && oldPage.Height > 0)
-        {
-            try
-            {
-                snapshot = new Bitmap(oldPage.Width, oldPage.Height);
-                oldPage.DrawToBitmap(snapshot, new Rectangle(0, 0, snapshot.Width, snapshot.Height));
-            }
-            catch
-            {
-                snapshot?.Dispose();
-                snapshot = null;
-            }
-        }
-
         _currentPage = key;
         foreach (var kv in _pages) kv.Value.Visible = kv.Key == key;
         foreach (var kv in _navButtons) kv.Value.Selected = kv.Key == key;
         _titleBarPage.Text = _pageTitles.GetValueOrDefault(key, "");
         if (key == "logs") _logsPage.ScrollToEnd();
-        if (snapshot != null) StartPageTransition(snapshot);
         if (key == "mods") _ = EnsureModsLoadedAsync();
-    }
-
-    private void StartPageTransition(Image snapshot)
-    {
-        var overlay = new PictureBox
-        {
-            Image = snapshot,
-            SizeMode = PictureBoxSizeMode.StretchImage,
-            Bounds = _pageHost.ClientRectangle,
-            BackColor = Theme.Bg,
-            Enabled = false,
-            TabStop = false
-        };
-        _pageTransitionOverlay = overlay;
-        _pageHost.Controls.Add(overlay);
-        overlay.BringToFront();
-        _pageTransitionStart = Environment.TickCount64;
-        _pageTransitionTimer.Stop();
-        _pageTransitionTimer.Start();
-    }
-
-    private void StepPageTransition()
-    {
-        var overlay = _pageTransitionOverlay;
-        if (overlay == null || overlay.IsDisposed)
-        {
-            FinishPageTransition();
-            return;
-        }
-        double t = Math.Clamp((Environment.TickCount64 - _pageTransitionStart) / 200.0, 0, 1);
-        double eased = 1 - Math.Pow(1 - t, 3);
-        overlay.Left = -(int)Math.Round(eased * Math.Max(1, overlay.Width));
-        if (t >= 1) FinishPageTransition();
-    }
-
-    private void FinishPageTransition()
-    {
-        _pageTransitionTimer.Stop();
-        var overlay = _pageTransitionOverlay;
-        _pageTransitionOverlay = null;
-        if (overlay == null) return;
-        var image = overlay.Image;
-        overlay.Parent?.Controls.Remove(overlay);
-        overlay.Dispose();
-        image?.Dispose();
     }
 
     private void SetBusy(bool busy)
@@ -1342,7 +1307,7 @@ internal sealed class MainForm : Form
             }
             SetStage("正在启动游戏…");
             var plan = LaunchBuilder.Build(details, _config.GameDirectory, installed.Directory, installed.JarPath,
-                java.JavaExecutable, "1.0.7", launchAccount, _config.MemoryMB,
+                java.JavaExecutable, "1.0.8", launchAccount, _config.MemoryMB,
                 string.Equals(installed.Loader, "fabric", StringComparison.OrdinalIgnoreCase)
                     ? GetModsDirectory()
                     : null);
@@ -1424,6 +1389,28 @@ internal sealed class MainForm : Form
         {
             _idleStatus = exitCode == 0 ? "游戏已退出" : $"游戏异常退出（代码 {exitCode}），详情见日志";
             UpdateIdleFooter();
+        }
+    }
+
+    private void OpenAccountPanel()
+    {
+        if (_busy || _gameRunning || _modsInstallBusy) return;
+        bool online = _launchPage.IsOnline;
+        bool external = online && _extAccount != null;
+        using var dialog = new AccountForm(online, external,
+            online ? _launchPage.Username : "", _launchPage.OfflineUsername);
+        if (dialog.ShowDialog(this) != DialogResult.OK) return;
+        switch (dialog.RequestedAction)
+        {
+            case AccountFormAction.MicrosoftLogin:
+                _ = MicrosoftLoginAsync();
+                break;
+            case AccountFormAction.ExternalLogin:
+                _ = ExternalLoginAsync();
+                break;
+            case AccountFormAction.Logout:
+                LogoutAccount();
+                break;
         }
     }
 

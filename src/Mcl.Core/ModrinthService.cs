@@ -123,17 +123,10 @@ public sealed class ModrinthService
         offset = Math.Max(0, offset);
         bool keywordSearch = !string.IsNullOrWhiteSpace(query);
         string index = keywordSearch ? "relevance" : "downloads";
-        // Popular listing is filtered to installable mods for the current
-        // version/loader. Keyword search intentionally searches the whole mod
-        // catalog and returns every project matching the keyword/terms.
-        string facets = keywordSearch
-            ? JsonSerializer.Serialize(new[] { new[] { "project_type:mod" } })
-            : JsonSerializer.Serialize(new[]
-            {
-                new[] { "project_type:mod" },
-                new[] { "versions:" + gameVersion },
-                new[] { "categories:" + loader }
-            });
+        // This is a full Modrinth mod library: both the popular listing and
+        // keyword search cover every mod project. Version/loader compatibility
+        // is resolved only when installing a selected project.
+        string facets = JsonSerializer.Serialize(new[] { new[] { "project_type:mod" } });
         string url = $"{ApiRoot}/search?query={Uri.EscapeDataString((query ?? "").Trim())}" +
                      $"&limit={limit}&offset={offset}&index={index}&facets={Uri.EscapeDataString(facets)}";
         string text = await GetTextAsync(url, ct).ConfigureAwait(false);

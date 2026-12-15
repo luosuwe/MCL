@@ -123,7 +123,7 @@ internal static class Program
                     if (java.MajorVersion > 0 && details.JavaMajor > 0 && java.MajorVersion < details.JavaMajor)
                         return Error($"Minecraft {id} 需要 Java {details.JavaMajor} 或更高版本，当前 Java 为 {java.MajorVersion}。");
                     var plan = LaunchBuilder.Build(details, gameDir, installed.Directory, installed.JarPath,
-                        java.JavaExecutable, "1.0.7", username, memory,
+                        java.JavaExecutable, "1.0.8", username, memory,
                         string.Equals(installed.Loader, "fabric", StringComparison.OrdinalIgnoreCase)
                             ? (string.IsNullOrWhiteSpace(config.ModsDirectory)
                                 ? Path.Combine(gameDir, "mods")

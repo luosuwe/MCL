@@ -16,6 +16,13 @@ public sealed class ModUninstallResult
     public List<string> RemainingFiles { get; set; } = new();
 }
 
+public sealed class ModUninstallProgress
+{
+    public string CurrentFile { get; set; } = "";
+    public int FilesDone { get; set; }
+    public int FilesTotal { get; set; }
+}
+
 /// <summary>
 /// Persists which Modrinth projects are installed in a mods folder. The
 /// metadata lives next to the mods themselves (&lt;modsDir&gt;/.mcl-installed.json).
@@ -104,7 +111,8 @@ public static class ModInstallStore
         }
     }
 
-    public static ModUninstallResult Uninstall(string modsDir, string projectId)
+    public static ModUninstallResult Uninstall(string modsDir, string projectId,
+        IProgress<ModUninstallProgress>? progress = null)
     {
         var result = new ModUninstallResult();
         try
@@ -112,8 +120,16 @@ public static class ModInstallStore
             var current = Load(modsDir);
             if (!current.TryGetValue(projectId, out var record)) return result;
             var remaining = new List<string>();
+            int total = record.Files.Count;
+            int done = 0;
             foreach (string file in record.Files)
             {
+                progress?.Report(new ModUninstallProgress
+                {
+                    CurrentFile = Path.GetFileName(file),
+                    FilesDone = done,
+                    FilesTotal = total
+                });
                 string path = Path.Combine(modsDir, Path.GetFileName(file));
                 try
                 {
@@ -127,6 +143,13 @@ public static class ModInstallStore
                 {
                     remaining.Add(file);
                 }
+                done++;
+                progress?.Report(new ModUninstallProgress
+                {
+                    CurrentFile = Path.GetFileName(file),
+                    FilesDone = done,
+                    FilesTotal = total
+                });
             }
             if (remaining.Count > 0)
             {
