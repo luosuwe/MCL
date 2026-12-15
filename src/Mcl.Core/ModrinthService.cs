@@ -63,6 +63,23 @@ public sealed class ModrinthVersionInfo
     public List<ModrinthFile> Files { get; set; } = new();
 }
 
+public sealed class ModrinthProjectInfo
+{
+    public string Id { get; set; } = "";
+    public string Slug { get; set; } = "";
+    public string Title { get; set; } = "";
+    public string Description { get; set; } = "";
+    public string Body { get; set; } = "";
+    public string SourceUrl { get; set; } = "";
+    public string IssuesUrl { get; set; } = "";
+    public string WikiUrl { get; set; } = "";
+    public long Downloads { get; set; }
+    public long Follows { get; set; }
+    public string[] Categories { get; set; } = Array.Empty<string>();
+    public string[] GameVersions { get; set; } = Array.Empty<string>();
+    public string[] Loaders { get; set; } = Array.Empty<string>();
+}
+
 /// <summary>Modrinth public API client: search, compatible file lookup and installing mods with required dependencies.</summary>
 public sealed class ModrinthService
 {
@@ -79,13 +96,19 @@ public sealed class ModrinthService
     {
         limit = Math.Clamp(limit, 1, 50);
         offset = Math.Max(0, offset);
-        string index = string.IsNullOrWhiteSpace(query) ? "downloads" : "relevance";
-        string facets = JsonSerializer.Serialize(new[]
-        {
-            new[] { "project_type:mod" },
-            new[] { "versions:" + gameVersion },
-            new[] { "categories:" + loader }
-        });
+        bool keywordSearch = !string.IsNullOrWhiteSpace(query);
+        string index = keywordSearch ? "relevance" : "downloads";
+        // Popular listing is filtered to installable mods for the current
+        // version/loader. Keyword search intentionally searches the whole mod
+        // catalog and returns every project matching the keyword/terms.
+        string facets = keywordSearch
+            ? JsonSerializer.Serialize(new[] { new[] { "project_type:mod" } })
+            : JsonSerializer.Serialize(new[]
+            {
+                new[] { "project_type:mod" },
+                new[] { "versions:" + gameVersion },
+                new[] { "categories:" + loader }
+            });
         string url = $"{ApiRoot}/search?query={Uri.EscapeDataString((query ?? "").Trim())}" +
                      $"&limit={limit}&offset={offset}&index={index}&facets={Uri.EscapeDataString(facets)}";
         string text = await GetTextAsync(url, ct).ConfigureAwait(false);
@@ -127,6 +150,30 @@ public sealed class ModrinthService
             }
         }
         return result;
+    }
+
+    public async Task<ModrinthProjectInfo> GetProjectAsync(string projectId, CancellationToken ct = default)
+    {
+        string text = await GetTextAsync($"{ApiRoot}/project/{Uri.EscapeDataString(projectId)}", ct).ConfigureAwait(false);
+        using var doc = JsonDocument.Parse(text);
+        var root = doc.RootElement;
+        var info = new ModrinthProjectInfo
+        {
+            Id = GetString(root, "id"),
+            Slug = GetString(root, "slug"),
+            Title = GetString(root, "title"),
+            Description = GetString(root, "description"),
+            Body = GetString(root, "body"),
+            SourceUrl = GetString(root, "source_url"),
+            IssuesUrl = GetString(root, "issues_url"),
+            WikiUrl = GetString(root, "wiki_url"),
+            Downloads = GetLong(root, "downloads"),
+            Follows = GetLong(root, "followers")
+        };
+        info.Categories = ReadStringArray(root, "categories");
+        info.GameVersions = ReadStringArray(root, "game_versions");
+        info.Loaders = ReadStringArray(root, "loaders");
+        return info;
     }
 
     public async Task<ModrinthVersionInfo?> GetLatestCompatibleVersionAsync(string projectId, string gameVersion,
@@ -322,6 +369,17 @@ public sealed class ModrinthService
     {
         string result = Path.GetFileName((name ?? "").Replace('\\', '/').Trim());
         return string.IsNullOrWhiteSpace(result) ? fallback : result;
+    }
+
+    private static string[] ReadStringArray(JsonElement obj, string name)
+    {
+        if (obj.ValueKind != JsonValueKind.Object || !obj.TryGetProperty(name, out var value) ||
+            value.ValueKind != JsonValueKind.Array)
+            return Array.Empty<string>();
+        var result = new List<string>();
+        foreach (var item in value.EnumerateArray())
+            if (item.ValueKind == JsonValueKind.String) result.Add(item.GetString() ?? "");
+        return result.ToArray();
     }
 
     private static string GetString(JsonElement obj, string name)

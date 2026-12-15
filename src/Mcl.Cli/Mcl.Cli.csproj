@@ -7,7 +7,7 @@
     <LangVersion>latest</LangVersion>
     <AssemblyName>MCL-CLI</AssemblyName>
     <RootNamespace>Mcl.Cli</RootNamespace>
-    <Version>1.0.4</Version>
+    <Version>1.0.5</Version>
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="..\Mcl.Core\Mcl.Core.csproj" />

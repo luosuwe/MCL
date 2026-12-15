@@ -557,6 +557,7 @@ internal sealed class MainForm : Form
 
         _modsPage.SearchRequested += (query, offset, append) => _ = RunModSearchAsync(query, offset, append);
         _modsPage.InstallRequested += hit => _ = InstallModAsync(hit);
+        _modsPage.DetailsRequested += OpenModDetails;
         _modsPage.InstallFabricRequested += () => _ = InstallFabricForSelectionAsync();
         _modsPage.OpenModsFolderRequested += OpenModsFolder;
 
@@ -660,6 +661,7 @@ internal sealed class MainForm : Form
     private async Task RunModSearchAsync(string query, int offset, bool append)
     {
         if (!_modsPage.HasSelection) return;
+        _modsPage.SetQuery(query);
         string baseVersion = _modsPage.BaseVersion;
         CancelModsSearch();
         var cts = new CancellationTokenSource();
@@ -787,6 +789,20 @@ internal sealed class MainForm : Form
         string dir = Path.Combine(_config.GameDirectory, "mods");
         try { Directory.CreateDirectory(dir); } catch { }
         OpenFolder(dir);
+    }
+
+    private void OpenModDetails(ModrinthSearchHit hit)
+    {
+        using var dialog = new ModDetailForm(_modrinth, hit, _modsPage.IsInstalled(hit.ProjectId));
+        if (dialog.ShowDialog(this) == DialogResult.OK && dialog.InstallRequested)
+        {
+            if (!_modsPage.InstallFromDetails(hit))
+            {
+                _log.Write("当前有操作正在进行，暂时无法从详情页安装模组。", "WARN");
+                MessageBox.Show(this, "当前有操作正在进行，请稍后再点击安装。", "模组库",
+                    MessageBoxButtons.OK, MessageBoxIcon.Information);
+            }
+        }
     }
 
     private void RefreshInstalled(string? preferId)
@@ -1205,7 +1221,7 @@ internal sealed class MainForm : Form
             }
             SetStage("正在启动游戏…");
             var plan = LaunchBuilder.Build(details, _config.GameDirectory, installed.Directory, installed.JarPath,
-                java.JavaExecutable, "1.0.4", launchAccount, _config.MemoryMB);
+                java.JavaExecutable, "1.0.5", launchAccount, _config.MemoryMB);
             _log.Write($"使用 Java：{java.VersionName}（{java.JavaExecutable}）");
             if (details.JavaMajor > 0 && java.MajorVersion > details.JavaMajor)
                 _log.Write($"Java {java.MajorVersion} 高于版本声明的 Java {details.JavaMajor}；如遇到兼容问题，请在设置中改用自动官方运行时。", "WARN");
