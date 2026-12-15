@@ -135,7 +135,17 @@ public sealed class MinecraftService
                     if (!root.TryGetProperty("id", out var idEl) || idEl.ValueKind != JsonValueKind.String) continue;
                     if (!root.TryGetProperty("mainClass", out var mcEl) || mcEl.ValueKind != JsonValueKind.String) continue;
                     string? inherits = root.TryGetProperty("inheritsFrom", out var inh) && inh.ValueKind == JsonValueKind.String ? inh.GetString() : null;
-                    if (!string.IsNullOrEmpty(inherits)) continue; // third-party / modded versions are outside the official-only scope
+                    string mclLoader = root.TryGetProperty("mclLoader", out var ml) && ml.ValueKind == JsonValueKind.String
+                        ? ml.GetString() ?? "" : "";
+                    string mclGameVersion = root.TryGetProperty("mclGameVersion", out var mg) && mg.ValueKind == JsonValueKind.String
+                        ? mg.GetString() ?? "" : "";
+                    string fabricGameVersion = root.TryGetProperty("mclFabricGameVersion", out var fg) && fg.ValueKind == JsonValueKind.String ? fg.GetString() ?? "" : "";
+                    string fabricLoader = root.TryGetProperty("mclFabricLoader", out var fl) && fl.ValueKind == JsonValueKind.String ? fl.GetString() ?? "" : "";
+                    string loader = !string.IsNullOrWhiteSpace(mclLoader)
+                        ? mclLoader.Trim().ToLowerInvariant()
+                        : !string.IsNullOrWhiteSpace(fabricLoader) ? "fabric" : "";
+                    if (string.IsNullOrEmpty(loader) && !string.IsNullOrEmpty(inherits)) continue;
+                    if (string.IsNullOrEmpty(loader)) loader = "vanilla";
 
                     string id = idEl.GetString() ?? "";
                     if (id.Length == 0 || !seen.Add(id)) continue;
@@ -154,8 +164,13 @@ public sealed class MinecraftService
 
                     string type = root.TryGetProperty("type", out var typeEl) && typeEl.ValueKind == JsonValueKind.String ? typeEl.GetString() ?? "release" : "release";
                     string releaseTime = root.TryGetProperty("releaseTime", out var relEl) && relEl.ValueKind == JsonValueKind.String ? relEl.GetString() ?? "" : "";
-                    string fabricGameVersion = root.TryGetProperty("mclFabricGameVersion", out var fg) && fg.ValueKind == JsonValueKind.String ? fg.GetString() ?? "" : "";
-                    string fabricLoader = root.TryGetProperty("mclFabricLoader", out var fl) && fl.ValueKind == JsonValueKind.String ? fl.GetString() ?? "" : "";
+                    string gameVersion = !string.IsNullOrWhiteSpace(mclGameVersion)
+                        ? mclGameVersion
+                        : !string.IsNullOrWhiteSpace(fabricGameVersion)
+                            ? fabricGameVersion
+                            : loader == "vanilla"
+                                ? id
+                                : !string.IsNullOrWhiteSpace(inherits) ? inherits! : id;
                     result.Add(new InstalledVersion
                     {
                         Id = id,
@@ -164,8 +179,8 @@ public sealed class MinecraftService
                         Directory = dir,
                         JsonPath = file,
                         JarPath = jarPath,
-                        GameVersion = string.IsNullOrEmpty(fabricGameVersion) ? id : fabricGameVersion,
-                        Loader = string.IsNullOrEmpty(fabricLoader) ? "vanilla" : fabricLoader,
+                        GameVersion = gameVersion,
+                        Loader = loader,
                         InstalledAt = File.GetLastWriteTime(file)
                     });
                 }

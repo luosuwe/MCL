@@ -1,5 +1,7 @@
 using System.Diagnostics;
+using System.IO.Compression;
 using System.Runtime.InteropServices;
+using System.Security.Cryptography;
 using Mcl.Core;
 
 namespace Mcl.App;
@@ -50,6 +52,7 @@ internal sealed class MainForm : Form
     private readonly ExternalAuthService _externalAuth;
     private readonly AuthlibInjectorService _injector;
     private readonly FabricService _fabricService;
+    private readonly LoaderService _loaderService;
     private readonly ModrinthService _modrinth;
 
     private TableLayoutPanel _rootLayout = null!;
@@ -119,6 +122,9 @@ internal sealed class MainForm : Form
     private bool _modsInstallBusy;
     private string _modsLoadedKey = "";
     private CancellationTokenSource? _modsSearchCts;
+    private readonly System.Windows.Forms.Timer _pageSlideTimer = new() { Interval = 15 };
+    private Control? _slidingPage;
+    private long _pageSlideStart;
     private Point _gripStartMouse;
     private Size _gripStartSize;
 
@@ -133,7 +139,9 @@ internal sealed class MainForm : Form
         _externalAuth = new ExternalAuthService(_log);
         _injector = new AuthlibInjectorService(_log);
         _fabricService = new FabricService(_log);
+        _loaderService = new LoaderService(_log);
         _modrinth = new ModrinthService(_log);
+        _pageSlideTimer.Tick += (s, e) => StepPageSlide();
 
         AutoScaleMode = AutoScaleMode.Dpi;
         AutoScaleDimensions = new SizeF(96F, 96F);
@@ -522,9 +530,16 @@ internal sealed class MainForm : Form
         foreach (var page in _pages.Values)
         {
             page.Visible = false;
-            page.Dock = DockStyle.Fill;
+            page.Dock = DockStyle.None;
+            page.Bounds = _pageHost.ClientRectangle;
             _pageHost.Controls.Add(page);
         }
+        _pageHost.Resize += (s, e) =>
+        {
+            _pageSlideTimer.Stop();
+            _slidingPage = null;
+            foreach (var page in _pages.Values) page.Bounds = _pageHost.ClientRectangle;
+        };
     }
 
     private void WireEvents()
@@ -553,6 +568,7 @@ internal sealed class MainForm : Form
         _modsPage.InstallRequested += hit => _ = InstallModAsync(hit);
         _modsPage.DetailsRequested += OpenModDetails;
         _modsPage.InstallFabricRequested += () => _ = InstallFabricForSelectionAsync();
+        _modsPage.ImportLocalModsRequested += () => _ = ImportLocalModsAsync();
         _modsPage.OpenModsFolderRequested += OpenModsFolder;
         _modsPage.ChangeModsDirectoryRequested += ChangeModsDirectory;
         _modsPage.UninstallRequested += hit => _ = UninstallModAsync(hit, true);
@@ -625,19 +641,20 @@ internal sealed class MainForm : Form
         ModIconCache.Configure(_config.GameDirectory);
         var installed = _installed.FirstOrDefault(v =>
             string.Equals(v.Id, _selectedVersionId, StringComparison.OrdinalIgnoreCase));
-        bool isFabric = installed != null && string.Equals(installed.Loader, "fabric", StringComparison.OrdinalIgnoreCase);
+        string loader = installed == null ? "vanilla" : LoaderService.Normalize(installed.Loader);
         string baseVersion = installed == null
             ? ""
             : string.IsNullOrWhiteSpace(installed.GameVersion) ? installed.Id : installed.GameVersion;
-        string oldKey = _modsPage.BaseVersion + "|" + (_modsPage.IsFabricTarget ? "fabric" : "vanilla") + "|" +
+        string oldKey = _modsPage.BaseVersion + "|" + _modsPage.TargetLoader + "|" +
                         (_modsPage.HasSelection ? "1" : "0");
-        string newKey = baseVersion + "|" + (isFabric ? "fabric" : "vanilla") + "|" + (installed != null ? "1" : "0");
+        string newKey = baseVersion + "|" + loader + "|" + (installed != null ? "1" : "0");
         if (!string.Equals(oldKey, newKey, StringComparison.OrdinalIgnoreCase))
         {
             CancelModsSearch();
             _modsLoadedKey = "";
         }
-        _modsPage.SetTarget(isFabric, baseVersion, isFabric ? installed!.Id : null, installed != null);
+        _modsPage.SetTarget(loader, baseVersion,
+            installed != null && loader != "vanilla" ? installed.Id : null, installed != null);
         _modsPage.SetModsDirectory(GetModsDirectory());
         _modsPage.SetInstalledProjects(ModInstallStore.LoadProjectIds(GetModsDirectory()));
     }
@@ -653,7 +670,7 @@ internal sealed class MainForm : Form
     private async Task EnsureModsLoadedAsync(bool force = false)
     {
         if (!_modsPage.HasSelection || _modsInstallBusy) return;
-        string key = _modsPage.BaseVersion + "|" + (_modsPage.IsFabricTarget ? "fabric" : "vanilla");
+        string key = _modsPage.BaseVersion + "|" + _modsPage.TargetLoader;
         if (!force && string.Equals(key, _modsLoadedKey, StringComparison.OrdinalIgnoreCase)) return;
         _modsLoadedKey = key;
         await RunModSearchAsync("", 0, false);
@@ -710,26 +727,72 @@ internal sealed class MainForm : Form
         }
         _modsInstallBusy = true;
         _modsPage.SetExternalBusy(true);
-        bool fabricCreated = false;
+        bool targetChanged = false;
         try
         {
             var target = _installed.FirstOrDefault(v =>
                 string.Equals(v.Id, _selectedVersionId, StringComparison.OrdinalIgnoreCase));
             if (target == null) throw new InvalidOperationException("请先在启动页选择一个已安装的版本。");
-            if (!string.Equals(target.Loader, "fabric", StringComparison.OrdinalIgnoreCase))
+            string baseVersion = string.IsNullOrWhiteSpace(target.GameVersion) ? target.Id : target.GameVersion;
+            string currentLoader = LoaderService.Normalize(target.Loader);
+            var preferred = new List<string>();
+            if (LoaderService.IsLoader(currentLoader)) preferred.Add(currentLoader);
+            preferred.AddRange(LoaderService.InstallOrder);
+            _modsPage.SetIndeterminate($"正在分析「{hit.Title}」支持的加载器…");
+            string? loader = await _modrinth.FindCompatibleLoaderAsync(hit.ProjectId, baseVersion,
+                preferred, CancellationToken.None);
+            if (loader == null)
+                throw new InvalidOperationException(
+                    $"该模组没有适用于 Minecraft {baseVersion} 的 Fabric / Quilt / NeoForge / Forge 文件。");
+
+            var loaderTarget = _installed.FirstOrDefault(v =>
+                LoaderService.Normalize(v.Loader) == loader &&
+                string.Equals(v.GameVersion, baseVersion, StringComparison.OrdinalIgnoreCase));
+            if (loaderTarget == null)
             {
-                string baseVersion = string.IsNullOrWhiteSpace(target.GameVersion) ? target.Id : target.GameVersion;
-                _modsPage.SetIndeterminate($"正在为 Minecraft {baseVersion} 安装 Fabric…");
-                target = await _fabricService.EnsureFabricAsync(_config.GameDirectory, target, CancellationToken.None,
-                    stage => { _log.Write("Fabric：" + stage); _modsPage.SetStatus(stage); });
-                RefreshInstalled(target.Id);
-                fabricCreated = true;
-                target = _installed.FirstOrDefault(v =>
-                             string.Equals(v.Id, target.Id, StringComparison.OrdinalIgnoreCase)) ?? target;
-                _log.Write($"Fabric 实例已就绪：{target.Id}。");
+                var vanilla = _installed.FirstOrDefault(v =>
+                                  LoaderService.Normalize(v.Loader) == "vanilla" &&
+                                  string.Equals(v.Id, baseVersion, StringComparison.OrdinalIgnoreCase))
+                              ?? _installed.FirstOrDefault(v =>
+                                  LoaderService.Normalize(v.Loader) == "vanilla" &&
+                                  string.Equals(v.GameVersion, baseVersion, StringComparison.OrdinalIgnoreCase));
+                if (vanilla == null)
+                    throw new InvalidOperationException(
+                        $"安装 {LoaderService.DisplayName(loader)} 需要先安装 Mojang 官方原版 Minecraft {baseVersion}。");
+                _modsPage.SetIndeterminate($"正在为 Minecraft {baseVersion} 安装 {LoaderService.DisplayName(loader)}…");
+                string javaExecutable = "";
+                if (loader is "forge" or "neoforge")
+                {
+                    var baseDetails = VersionDetails.Parse(
+                        await File.ReadAllTextAsync(vanilla.JsonPath, CancellationToken.None));
+                    var java = await _javaService.EnsureAsync(baseDetails, _config.DownloadThreads, null,
+                        stage =>
+                        {
+                            _log.Write("Java：" + stage);
+                            _modsPage.SetStatus(stage);
+                        }, CancellationToken.None);
+                    javaExecutable = java.JavaExecutable;
+                }
+                var installedLoader = await _loaderService.EnsureLoaderAsync(_config.GameDirectory, vanilla, loader,
+                    javaExecutable, CancellationToken.None, stage =>
+                    {
+                        _log.Write($"加载器[{LoaderService.DisplayName(loader)}]：" + stage);
+                        _modsPage.SetStatus(stage);
+                    });
+                RefreshInstalled(installedLoader.Id);
+                targetChanged = true;
+                loaderTarget = _installed.FirstOrDefault(v =>
+                                   string.Equals(v.Id, installedLoader.Id, StringComparison.OrdinalIgnoreCase))
+                               ?? installedLoader;
+                _log.Write($"{LoaderService.DisplayName(loader)} 实例已就绪：{loaderTarget.Id}。");
+            }
+            else if (!string.Equals(_selectedVersionId, loaderTarget.Id, StringComparison.OrdinalIgnoreCase))
+            {
+                RefreshInstalled(loaderTarget.Id);
+                targetChanged = true;
             }
 
-            string mcVersion = string.IsNullOrWhiteSpace(target.GameVersion) ? target.Id : target.GameVersion;
+            string mcVersion = baseVersion;
             string modsDir = GetModsDirectory();
             Directory.CreateDirectory(modsDir);
             _modsPage.SetIndeterminate($"正在解析「{hit.Title}」及必需依赖…");
@@ -744,10 +807,10 @@ internal sealed class MainForm : Form
                     _log.Write($"模组下载：{p.CurrentFile}（{p.FilesDone}/{p.FilesTotal}）");
                 }
             });
-            var result = await _modrinth.InstallProjectAsync(hit.ProjectId, mcVersion, "fabric", modsDir,
+            var result = await _modrinth.InstallProjectAsync(hit.ProjectId, mcVersion, loader, modsDir,
                 installProgress, CancellationToken.None);
             bool recorded = ModInstallStore.Record(modsDir, result.Items);
-            string summary = $"已安装「{hit.Title}」：{result.Items.Count} 个文件（含必需依赖）。重启 Fabric 版本后生效。";
+            string summary = $"已安装「{hit.Title}」：{result.Items.Count} 个文件（含必需依赖，加载器：{LoaderService.DisplayName(loader)}）。重启 {loaderTarget.Id} 后生效。";
             _modsPage.SetExternalBusy(false);
             _modsPage.FinishInstall(hit.ProjectId, true, summary);
             var installedIds = new HashSet<string>(ModInstallStore.LoadProjectIds(modsDir), StringComparer.OrdinalIgnoreCase);
@@ -769,7 +832,7 @@ internal sealed class MainForm : Form
         {
             _modsInstallBusy = false;
             _modsPage.SetExternalBusy(false);
-            if (fabricCreated && _currentPage == "mods")
+            if (targetChanged && _currentPage == "mods")
                 await EnsureModsLoadedAsync(force: true);
         }
     }
@@ -846,6 +909,189 @@ internal sealed class MainForm : Form
         {
             MessageBox.Show(this, "更改模组目录失败：\r\n" + ex.Message, "模组库", MessageBoxButtons.OK, MessageBoxIcon.Warning);
         }
+    }
+
+    private async Task ImportLocalModsAsync()
+    {
+        if (_busy || _gameRunning || _modsInstallBusy)
+        {
+            _modsPage.SetStatus("当前有其他操作正在进行，请稍后再导入。");
+            return;
+        }
+        using var picker = new OpenFileDialog
+        {
+            Title = "选择要导入的本地模组文件",
+            Multiselect = true,
+            Filter = "Minecraft 模组 (*.jar)|*.jar|所有文件 (*.*)|*.*",
+            CheckFileExists = true
+        };
+        if (picker.ShowDialog(this) != DialogResult.OK || picker.FileNames.Length == 0) return;
+        string modsDir = GetModsDirectory();
+        Directory.CreateDirectory(modsDir);
+        bool overwrite = true;
+        var conflicts = picker.FileNames.Where(src =>
+        {
+            string dest = Path.Combine(modsDir, Path.GetFileName(src));
+            return File.Exists(dest) && !string.Equals(Path.GetFullPath(src), Path.GetFullPath(dest),
+                StringComparison.OrdinalIgnoreCase);
+        }).ToList();
+        if (conflicts.Count > 0)
+        {
+            var answer = MessageBox.Show(this,
+                $"模组目录里已有 {conflicts.Count} 个同名文件。\r\n选择「是」覆盖，选择「否」保留现有文件并跳过。",
+                "导入本地模组", MessageBoxButtons.YesNo, MessageBoxIcon.Question);
+            overwrite = answer == DialogResult.Yes;
+        }
+        _modsInstallBusy = true;
+        _modsPage.SetExternalBusy(true);
+        _modsPage.SetIndeterminate($"正在导入本地模组（{picker.FileNames.Length} 个文件）…");
+        bool targetChanged = false;
+        try
+        {
+            var items = new List<ModrinthInstallItem>();
+            int copied = 0, matched = 0;
+            var selected = _installed.FirstOrDefault(v =>
+                string.Equals(v.Id, _selectedVersionId, StringComparison.OrdinalIgnoreCase));
+            string baseVersion = selected == null
+                ? ""
+                : string.IsNullOrWhiteSpace(selected.GameVersion) ? selected.Id : selected.GameVersion;
+            string currentLoader = selected == null ? "vanilla" : LoaderService.Normalize(selected.Loader);
+            for (int i = 0; i < picker.FileNames.Length; i++)
+            {
+                string source = picker.FileNames[i];
+                string fileName = Path.GetFileName(source);
+                string target = Path.Combine(modsDir, fileName);
+                _modsPage.SetStatus($"正在导入 {fileName}（{i + 1}/{picker.FileNames.Length}）…");
+                string? neededLoader = selected == null || string.IsNullOrWhiteSpace(baseVersion)
+                    ? null
+                    : DetectLocalModLoader(source, currentLoader);
+                if (neededLoader != null && !string.Equals(neededLoader, currentLoader, StringComparison.OrdinalIgnoreCase))
+                {
+                    _modsPage.SetIndeterminate($"检测到 {LoaderService.DisplayName(neededLoader)} 模组，正在准备加载器…");
+                    var loaderTarget = await FindOrInstallLoaderAsync(baseVersion, neededLoader, CancellationToken.None);
+                    if (loaderTarget != null)
+                    {
+                        RefreshInstalled(loaderTarget.Id);
+                        targetChanged = true;
+                        currentLoader = neededLoader;
+                    }
+                }
+                bool sameFile = string.Equals(Path.GetFullPath(source), Path.GetFullPath(target),
+                    StringComparison.OrdinalIgnoreCase);
+                if (!sameFile && File.Exists(target) && !overwrite) continue;
+                if (!sameFile) File.Copy(source, target, overwrite);
+                copied++;
+                string sha1;
+                await using (var stream = File.OpenRead(target))
+                    sha1 = Convert.ToHexString(await SHA1.HashDataAsync(stream));
+                var version = await _modrinth.LookupVersionByHashAsync(sha1);
+                if (version != null && !string.IsNullOrWhiteSpace(version.ProjectId))
+                {
+                    matched++;
+                    items.Add(new ModrinthInstallItem
+                    {
+                        ProjectId = version.ProjectId,
+                        ProjectName = version.Name,
+                        FileName = fileName
+                    });
+                }
+            }
+            if (items.Count > 0) ModInstallStore.Record(modsDir, items);
+            _modsPage.SetInstalledProjects(ModInstallStore.LoadProjectIds(modsDir));
+            string message = $"已导入 {copied} 个本地模组文件" +
+                             (matched > 0 ? $"，其中 {matched} 个已匹配 Modrinth 安装记录。" : "。");
+            _modsPage.SetStatus(message);
+            _log.Write(message);
+            await Task.Delay(300);
+        }
+        catch (Exception ex)
+        {
+            string message = "导入本地模组失败：" + ex.Message;
+            _modsPage.SetStatus(message);
+            _log.Write(message, "ERROR");
+            if (!IsDisposed)
+                MessageBox.Show(this, message, "模组库", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+        }
+        finally
+        {
+            _modsInstallBusy = false;
+            _modsPage.SetExternalBusy(false);
+            _modsPage.EndProgress();
+            if (targetChanged && _currentPage == "mods")
+                await EnsureModsLoadedAsync(force: true);
+        }
+    }
+
+    private static string? DetectLocalModLoader(string jarPath, string preferredLoader)
+    {
+        try
+        {
+            using var zip = ZipFile.OpenRead(jarPath);
+            var names = new HashSet<string>(
+                zip.Entries.Select(e => e.FullName.Replace('\\', '/')),
+                StringComparer.OrdinalIgnoreCase);
+            bool fabric = names.Contains("fabric.mod.json");
+            bool quilt = names.Contains("quilt.mod.json");
+            bool neoforge = names.Contains("META-INF/neoforge.mods.toml");
+            bool forge = names.Contains("META-INF/mods.toml");
+            var order = new List<string>();
+            if (LoaderService.IsLoader(preferredLoader)) order.Add(LoaderService.Normalize(preferredLoader));
+            order.AddRange(LoaderService.InstallOrder);
+            foreach (string loader in order.Distinct(StringComparer.OrdinalIgnoreCase))
+            {
+                if (loader == "fabric" && fabric) return loader;
+                if (loader == "quilt" && quilt) return loader;
+                if (loader == "neoforge" && neoforge) return loader;
+                if (loader == "forge" && forge) return loader;
+            }
+        }
+        catch
+        {
+            // Not a readable mod jar; the caller still copies the selected file.
+        }
+        return null;
+    }
+
+    private async Task<InstalledVersion?> FindOrInstallLoaderAsync(string baseVersion, string loader,
+        CancellationToken ct)
+    {
+        loader = LoaderService.Normalize(loader);
+        var existing = _installed.FirstOrDefault(v =>
+            LoaderService.Normalize(v.Loader) == loader &&
+            string.Equals(v.GameVersion, baseVersion, StringComparison.OrdinalIgnoreCase));
+        if (existing != null) return existing;
+        var vanilla = _installed.FirstOrDefault(v =>
+                          LoaderService.Normalize(v.Loader) == "vanilla" &&
+                          string.Equals(v.Id, baseVersion, StringComparison.OrdinalIgnoreCase))
+                      ?? _installed.FirstOrDefault(v =>
+                          LoaderService.Normalize(v.Loader) == "vanilla" &&
+                          string.Equals(v.GameVersion, baseVersion, StringComparison.OrdinalIgnoreCase));
+        if (vanilla == null)
+            throw new InvalidOperationException(
+                $"安装 {LoaderService.DisplayName(loader)} 需要先安装 Mojang 官方原版 Minecraft {baseVersion}。");
+        string javaExecutable = "";
+        if (loader is "forge" or "neoforge")
+        {
+            var baseDetails = VersionDetails.Parse(
+                await File.ReadAllTextAsync(vanilla.JsonPath, ct));
+            _modsPage.SetIndeterminate($"正在准备 {LoaderService.DisplayName(loader)} 所需 Java…");
+            var java = await _javaService.EnsureAsync(baseDetails, _config.DownloadThreads, null,
+                stage =>
+                {
+                    _log.Write("Java：" + stage);
+                    _modsPage.SetStatus(stage);
+                }, ct);
+            javaExecutable = java.JavaExecutable;
+        }
+        _modsPage.SetIndeterminate($"正在为 Minecraft {baseVersion} 安装 {LoaderService.DisplayName(loader)}…");
+        var installedLoader = await _loaderService.EnsureLoaderAsync(_config.GameDirectory, vanilla, loader,
+            javaExecutable, ct, stage =>
+            {
+                _log.Write($"加载器[{LoaderService.DisplayName(loader)}]：" + stage);
+                _modsPage.SetStatus(stage);
+            });
+        _log.Write($"{LoaderService.DisplayName(loader)} 实例已就绪：{installedLoader.Id}。");
+        return installedLoader;
     }
 
     private async Task UninstallModAsync(ModrinthSearchHit hit, bool ask)
@@ -1000,12 +1246,43 @@ internal sealed class MainForm : Form
             if (key == "mods") _ = EnsureModsLoadedAsync();
             return;
         }
+        FinishPageSlide();
         _currentPage = key;
         foreach (var kv in _pages) kv.Value.Visible = kv.Key == key;
         foreach (var kv in _navButtons) kv.Value.Selected = kv.Key == key;
         _titleBarPage.Text = _pageTitles.GetValueOrDefault(key, "");
         if (key == "logs") _logsPage.ScrollToEnd();
+        var page = _pages[key];
+        var host = _pageHost.ClientRectangle;
+        page.Bounds = new Rectangle(18, 0, host.Width, host.Height);
+        _slidingPage = page;
+        _pageSlideStart = Environment.TickCount64;
+        _pageSlideTimer.Stop();
+        _pageSlideTimer.Start();
         if (key == "mods") _ = EnsureModsLoadedAsync();
+    }
+
+    private void StepPageSlide()
+    {
+        var page = _slidingPage;
+        if (page == null || page.IsDisposed)
+        {
+            FinishPageSlide();
+            return;
+        }
+        double t = Math.Clamp((Environment.TickCount64 - _pageSlideStart) / 180.0, 0, 1);
+        double eased = 1 - Math.Pow(1 - t, 3);
+        page.Left = (int)Math.Round(18 * (1 - eased));
+        if (t >= 1) FinishPageSlide();
+    }
+
+    private void FinishPageSlide()
+    {
+        _pageSlideTimer.Stop();
+        var page = _slidingPage;
+        _slidingPage = null;
+        if (page != null && !page.IsDisposed)
+            page.Bounds = _pageHost.ClientRectangle;
     }
 
     private void SetBusy(bool busy)
@@ -1307,7 +1584,7 @@ internal sealed class MainForm : Form
             }
             SetStage("正在启动游戏…");
             var plan = LaunchBuilder.Build(details, _config.GameDirectory, installed.Directory, installed.JarPath,
-                java.JavaExecutable, "1.0.8", launchAccount, _config.MemoryMB,
+                java.JavaExecutable, "1.0.9", launchAccount, _config.MemoryMB,
                 string.Equals(installed.Loader, "fabric", StringComparison.OrdinalIgnoreCase)
                     ? GetModsDirectory()
                     : null);

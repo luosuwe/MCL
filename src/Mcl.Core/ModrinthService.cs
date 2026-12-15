@@ -217,6 +217,45 @@ public sealed class ModrinthService
         return versionsList.OrderByDescending(v => v.DatePublished, StringComparer.Ordinal).FirstOrDefault();
     }
 
+    public async Task<string?> FindCompatibleLoaderAsync(string projectId, string gameVersion,
+        IEnumerable<string> preferredLoaders, CancellationToken ct = default)
+    {
+        foreach (string loader in preferredLoaders
+                     .Where(l => !string.IsNullOrWhiteSpace(l))
+                     .Select(l => l.Trim().ToLowerInvariant())
+                     .Distinct(StringComparer.OrdinalIgnoreCase))
+        {
+            string? normalized = loader is "fabric" or "quilt" or "neoforge" or "forge" ? loader : null;
+            if (normalized == null) continue;
+            var version = await GetLatestCompatibleVersionAsync(projectId, gameVersion, normalized, ct).ConfigureAwait(false);
+            if (version != null) return normalized;
+        }
+        return null;
+    }
+
+    /// <summary>Looks up a locally downloaded mod file by SHA-1 on Modrinth.</summary>
+    public async Task<ModrinthVersionInfo?> LookupVersionByHashAsync(string sha1, CancellationToken ct = default)
+    {
+        if (string.IsNullOrWhiteSpace(sha1)) return null;
+        try
+        {
+            string text = await GetTextAsync(
+                $"{ApiRoot}/version_file/{Uri.EscapeDataString(sha1.Trim().ToLowerInvariant())}?algorithm=sha1",
+                ct).ConfigureAwait(false);
+            using var doc = JsonDocument.Parse(text);
+            var version = ParseVersion(doc.RootElement);
+            return string.IsNullOrEmpty(version.Id) ? null : version;
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
     public async Task<ModrinthVersionInfo> GetVersionByIdAsync(string versionId, CancellationToken ct = default)
     {
         string text = await GetTextAsync($"{ApiRoot}/version/{Uri.EscapeDataString(versionId)}", ct).ConfigureAwait(false);

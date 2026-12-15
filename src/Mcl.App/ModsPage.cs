@@ -7,6 +7,7 @@ internal sealed class ModsPage : UserControl
     private readonly RoundedTextBox _searchBox;
     private readonly RoundButton _searchButton;
     private readonly RoundButton _fabricButton;
+    private readonly RoundButton _importButton;
     private readonly RoundButton _changeDirectoryButton;
     private readonly RoundButton _openFolderButton;
     private readonly Label _targetLabel;
@@ -16,8 +17,8 @@ internal sealed class ModsPage : UserControl
 
     private string _baseVersion = "";
     private string _modsDirectory = "";
-    private string? _fabricVersion;
-    private bool _isFabricTarget;
+    private string? _targetVersion;
+    private string _loader = "vanilla";
     private bool _hasSelection;
     private bool _searchBusy;
     private bool _installing;
@@ -33,12 +34,14 @@ internal sealed class ModsPage : UserControl
     public event Action<ModrinthSearchHit>? DetailsRequested;
     public event Action<ModrinthSearchHit>? UninstallRequested;
     public event Action? InstallFabricRequested;
+    public event Action? ImportLocalModsRequested;
     public event Action? ChangeModsDirectoryRequested;
     public event Action? OpenModsFolderRequested;
 
     public string BaseVersion => _baseVersion;
     public bool HasSelection => _hasSelection;
-    public bool IsFabricTarget => _isFabricTarget;
+    public string TargetLoader => _loader;
+    public bool IsFabricTarget => _loader == "fabric";
 
     public ModsPage()
     {
@@ -133,7 +136,7 @@ internal sealed class ModsPage : UserControl
         {
             Kind = ButtonKind.Secondary,
             Text = "安装 Fabric",
-            Size = new Size(108, 34),
+            Size = new Size(100, 34),
             BackColor = Theme.Bg,
             Font = Theme.F(9f),
             Margin = new Padding(0, 0, 8, 0),
@@ -142,8 +145,8 @@ internal sealed class ModsPage : UserControl
         _openFolderButton = new RoundButton
         {
             Kind = ButtonKind.Ghost,
-            Text = "打开 mods 文件夹",
-            Size = new Size(148, 34),
+            Text = "打开目录",
+            Size = new Size(82, 34),
             BackColor = Theme.Bg,
             Font = Theme.F(9f),
             Margin = new Padding(0)
@@ -151,8 +154,17 @@ internal sealed class ModsPage : UserControl
         _changeDirectoryButton = new RoundButton
         {
             Kind = ButtonKind.Ghost,
-            Text = "更改模组目录",
-            Size = new Size(118, 34),
+            Text = "更改目录",
+            Size = new Size(82, 34),
+            BackColor = Theme.Bg,
+            Font = Theme.F(9f),
+            Margin = new Padding(0, 0, 8, 0)
+        };
+        _importButton = new RoundButton
+        {
+            Kind = ButtonKind.Secondary,
+            Text = "导入本地模组",
+            Size = new Size(112, 34),
             BackColor = Theme.Bg,
             Font = Theme.F(9f),
             Margin = new Padding(0, 0, 8, 0)
@@ -168,7 +180,13 @@ internal sealed class ModsPage : UserControl
             if (_searchBusy || _installing || _externalBusy) return;
             ChangeModsDirectoryRequested?.Invoke();
         };
+        _importButton.Click += (s, e) =>
+        {
+            if (_searchBusy || _installing || _externalBusy) return;
+            ImportLocalModsRequested?.Invoke();
+        };
         targetButtons.Controls.Add(_fabricButton);
+        targetButtons.Controls.Add(_importButton);
         targetButtons.Controls.Add(_changeDirectoryButton);
         targetButtons.Controls.Add(_openFolderButton);
         targetRow.Controls.Add(_targetLabel, 0, 0);
@@ -229,13 +247,14 @@ internal sealed class ModsPage : UserControl
         UpdateControls();
     }
 
-    public void SetTarget(bool isFabric, string baseVersion, string? fabricVersion, bool hasSelection)
+    public void SetTarget(string loader, string baseVersion, string? targetVersion, bool hasSelection)
     {
+        loader = LoaderService.Normalize(loader);
         bool changed = !string.Equals(_baseVersion, baseVersion, StringComparison.OrdinalIgnoreCase) ||
-                       _isFabricTarget != isFabric;
-        _isFabricTarget = isFabric;
+                       !string.Equals(_loader, loader, StringComparison.OrdinalIgnoreCase);
+        _loader = loader;
         _baseVersion = baseVersion ?? "";
-        _fabricVersion = fabricVersion;
+        _targetVersion = targetVersion;
         _hasSelection = hasSelection;
         if (changed)
         {
@@ -254,15 +273,15 @@ internal sealed class ModsPage : UserControl
             _list.SetEmptyText("尚未选择游戏版本。\n请到「启动游戏」或「下载游戏」选择一个 Mojang 官方原版版本。");
             _statusLabel.Text = "请先选择版本。";
         }
-        else if (isFabric)
+        else if (_loader != "vanilla")
         {
             _list.SetEmptyText("输入关键词搜索，或直接浏览 Modrinth 全部模组。");
-            if (changed) _statusLabel.Text = "下滑自动加载全部模组，双击模组查看详情。";
+            if (changed) _statusLabel.Text = $"当前加载器：{LoaderService.DisplayName(_loader)} · 下滑自动加载全部模组 · 双击查看详情";
         }
         else
         {
-            _list.SetEmptyText("浏览 Modrinth 全部模组；安装时会为当前官方版本创建 Fabric 并解析可用文件。");
-            if (changed) _statusLabel.Text = "浏览全部模组；安装时自动创建 Fabric。";
+            _list.SetEmptyText("浏览 Modrinth 全部模组；安装时会自动选择并安装所需的 Fabric / Quilt / NeoForge / Forge。");
+            if (changed) _statusLabel.Text = "浏览全部模组；安装时自动选择并安装加载器。";
         }
         UpdateControls();
     }
@@ -277,11 +296,11 @@ internal sealed class ModsPage : UserControl
     {
         string target;
         if (!_hasSelection)
-            target = "请先在启动页选择或安装一个版本。";
-        else if (_isFabricTarget)
-            target = $"模组目标：{_fabricVersion}（Minecraft {_baseVersion} · Fabric）";
+            target = "请先选择已安装版本";
+        else if (_loader != "vanilla")
+            target = $"{_targetVersion} · Minecraft {_baseVersion} · {LoaderService.DisplayName(_loader)}";
         else
-            target = $"当前版本：Minecraft {_baseVersion}（官方原版）；安装模组时会自动创建 Fabric 实例。";
+            target = $"Minecraft {_baseVersion} 官方原版 · 安装时自动选择并安装加载器";
         _targetLabel.Text = string.IsNullOrWhiteSpace(_modsDirectory)
             ? target
             : target + "\n模组目录：" + _modsDirectory;
@@ -474,9 +493,10 @@ internal sealed class ModsPage : UserControl
         bool canSearch = !_searchBusy && !_installing && !_externalBusy && _hasSelection;
         _searchButton.Enabled = canSearch;
         _searchBox.Enabled = canSearch;
-        _fabricButton.Visible = _hasSelection && !_isFabricTarget;
-        _fabricButton.Enabled = canSearch && !_isFabricTarget;
+        _fabricButton.Visible = _hasSelection && _loader == "vanilla";
+        _fabricButton.Enabled = canSearch && _loader == "vanilla";
         _changeDirectoryButton.Enabled = !_searchBusy && !_installing && !_externalBusy;
+        _importButton.Enabled = !_searchBusy && !_installing && !_externalBusy;
         _list.SetInstallEnabled(!_installing && !_externalBusy && _hasSelection && !_searchBusy);
     }
 }
