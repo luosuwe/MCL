@@ -15,6 +15,33 @@ internal sealed class MainForm : Form
     [DllImport("user32.dll")]
     private static extern IntPtr SendMessage(IntPtr hWnd, int msg, IntPtr wParam, IntPtr lParam);
 
+    [DllImport("user32.dll")]
+    private static extern bool AllowSetForegroundWindow(int processId);
+
+    [DllImport("user32.dll")]
+    private static extern bool SetForegroundWindow(IntPtr hWnd);
+
+    [DllImport("user32.dll")]
+    private static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
+
+    [DllImport("user32.dll")]
+    private static extern bool IsIconic(IntPtr hWnd);
+
+    [DllImport("user32.dll")]
+    private static extern bool BringWindowToTop(IntPtr hWnd);
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr GetForegroundWindow();
+
+    [DllImport("user32.dll")]
+    private static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint processId);
+
+    [DllImport("user32.dll")]
+    private static extern bool AttachThreadInput(uint idAttach, uint idAttachTo, bool fAttach);
+
+    [DllImport("kernel32.dll")]
+    private static extern uint GetCurrentThreadId();
+
     private readonly AppConfig _config;
     private readonly LogHub _log;
     private readonly MinecraftService _mc;
@@ -70,6 +97,8 @@ internal sealed class MainForm : Form
     private int _manifestRequestId;
     private bool _busy;
     private bool _gameRunning;
+    private bool _minimizedForGame;
+    private FormWindowState _stateBeforeGame = FormWindowState.Normal;
     private string? _runningVersionId;
     private string _idleStatus = "就绪";
     private string _stageText = "";
@@ -837,10 +866,12 @@ internal sealed class MainForm : Form
             ct.ThrowIfCancellationRequested();
             SetStage("正在启动游戏…");
             var plan = LaunchBuilder.Build(details, _config.GameDirectory, installed.Directory, installed.JarPath,
-                java.JavaExecutable, "1.0.0", username, _config.MemoryMB);
+                java.JavaExecutable, "1.0.1", username, _config.MemoryMB);
             _log.Write($"使用 Java：{java.VersionName}（{java.JavaExecutable}）");
             if (details.JavaMajor > 0 && java.MajorVersion > details.JavaMajor)
                 _log.Write($"Java {java.MajorVersion} 高于版本声明的 Java {details.JavaMajor}；如遇到兼容问题，请在设置中改用自动官方运行时。", "WARN");
+            if (LaunchBuilder.NeedsVulkanImeFix(details.Id))
+                _log.Write("Minecraft 26.3+ 已自动指定 Vulkan 渲染（--graphicsBackend vulkan），规避 OpenGL 下中文输入法抢占 WASD 按键的问题。");
             _log.Write("启动参数：" + plan.ArgumentDisplay);
 
             var proc = new Process { StartInfo = plan.StartInfo, EnableRaisingEvents = true };
@@ -850,6 +881,8 @@ internal sealed class MainForm : Form
                 try { BeginInvoke(new Action(() => HandleGameExited(proc))); } catch { }
             };
             if (!proc.Start()) throw new InvalidOperationException("无法启动游戏进程。");
+            AllowSetForegroundWindow(proc.Id);
+            _ = ActivateGameWindowAsync(proc);
             _gameProcess = proc;
             _gameRunning = true;
             _runningVersionId = id;
@@ -889,6 +922,18 @@ internal sealed class MainForm : Form
         _launchPage.SetRunning(false, null);
         _versionsPage.SetRunning(false);
         UpdateSidebar();
+        if (_minimizedForGame)
+        {
+            _minimizedForGame = false;
+            if (WindowState == FormWindowState.Minimized)
+            {
+                WindowState = _stateBeforeGame == FormWindowState.Minimized
+                    ? FormWindowState.Normal
+                    : _stateBeforeGame;
+                Show();
+                Activate();
+            }
+        }
         if (_launchPage.SelectedVersionId != id)
         {
             // Keep launcher selection unchanged; only running state was cleared.
@@ -900,6 +945,89 @@ internal sealed class MainForm : Form
         {
             _idleStatus = exitCode == 0 ? "游戏已退出" : $"游戏异常退出（代码 {exitCode}），详情见日志";
             UpdateIdleFooter();
+        }
+    }
+
+    private async Task ActivateGameWindowAsync(Process proc)
+    {
+        try
+        {
+            long deadline = Environment.TickCount64 + 60000;
+            while (!proc.HasExited && Environment.TickCount64 < deadline)
+            {
+                proc.Refresh();
+                IntPtr hwnd = proc.MainWindowHandle;
+                if (hwnd != IntPtr.Zero)
+                {
+                    // Let the game finish showing its window before taking focus.
+                    await Task.Delay(700);
+                    if (proc.HasExited) return;
+
+                    // Try to bring the game to the foreground while the launcher
+                    // still owns foreground rights.
+                    ForceForeground(hwnd);
+                    await Task.Delay(600);
+                    if (GetForegroundWindow() == hwnd)
+                    {
+                        MinimizeForGame();
+                        _log.Write("已切换到游戏窗口。");
+                        return;
+                    }
+
+                    // Minimizing the launcher also stops keystrokes from being
+                    // routed into the launcher's text boxes while the game loads.
+                    MinimizeForGame();
+                    await Task.Delay(200);
+                    for (int attempt = 0; attempt < 8; attempt++)
+                    {
+                        if (proc.HasExited || IsDisposed) return;
+                        proc.Refresh();
+                        if (proc.MainWindowHandle != IntPtr.Zero) hwnd = proc.MainWindowHandle;
+                        ForceForeground(hwnd);
+                        await Task.Delay(500);
+                        if (GetForegroundWindow() == hwnd)
+                        {
+                            _log.Write("已切换到游戏窗口。");
+                            return;
+                        }
+                    }
+                    return;
+                }
+                await Task.Delay(500);
+            }
+        }
+        catch
+        {
+            // Focus hand-off is best effort; do not disturb the running game.
+        }
+    }
+
+    private void MinimizeForGame()
+    {
+        if (!_minimizedForGame && WindowState != FormWindowState.Minimized)
+        {
+            _stateBeforeGame = WindowState;
+            _minimizedForGame = true;
+            WindowState = FormWindowState.Minimized;
+        }
+    }
+
+    private static void ForceForeground(IntPtr hwnd)
+    {
+        uint foregroundProcess = 0;
+        uint foregroundThread = GetWindowThreadProcessId(GetForegroundWindow(), out foregroundProcess);
+        uint currentThread = GetCurrentThreadId();
+        bool attached = foregroundThread != 0 && foregroundThread != currentThread &&
+                        AttachThreadInput(currentThread, foregroundThread, true);
+        try
+        {
+            if (IsIconic(hwnd)) ShowWindow(hwnd, 9); // SW_RESTORE
+            BringWindowToTop(hwnd);
+            SetForegroundWindow(hwnd);
+        }
+        finally
+        {
+            if (attached) AttachThreadInput(currentThread, foregroundThread, false);
         }
     }
 

@@ -139,6 +139,14 @@ public static class LaunchBuilder
         }
         args.AddRange(jvmArgs);
         args.Add(v.MainClass);
+        if (NeedsVulkanImeFix(v.Id))
+        {
+            // Minecraft 26.3+ with the OpenGL backend lets the Windows IME capture
+            // gameplay keys even when no text field is focused (MC-311297).
+            // Vulkan does not have that problem, so prefer it for affected versions.
+            args.Add("--graphicsBackend");
+            args.Add("vulkan");
+        }
 
         List<string> gameArgs;
         if (v.GameArgs.ValueKind == JsonValueKind.Array)
@@ -172,6 +180,22 @@ public static class LaunchBuilder
             JavaExecutable = javaExecutable,
             ArgumentDisplay = string.Join(" ", args.Select(QuoteForDisplay))
         };
+    }
+
+    /// <summary>
+    /// MC-311297: on the OpenGL backend Minecraft 26.3+ routes WASD and other
+    /// gameplay keys into the Windows input method even with no text field open.
+    /// Forcing the Vulkan backend avoids the SDL temporary-window IME cache bug.
+    /// </summary>
+    public static bool NeedsVulkanImeFix(string versionId)
+    {
+        if (string.IsNullOrWhiteSpace(versionId)) return false;
+        var match = Regex.Match(versionId.Trim(), @"^(\d+)\.(\d+)");
+        if (!match.Success) return false;
+        if (!int.TryParse(match.Groups[1].Value, out int major) ||
+            !int.TryParse(match.Groups[2].Value, out int minor))
+            return false;
+        return major == 26 && minor >= 3;
     }
 
     private static List<string> EvaluateArguments(JsonElement entries, RuleContext ctx, Dictionary<string, string> placeholders)
